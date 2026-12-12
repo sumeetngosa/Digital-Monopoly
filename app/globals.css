@@ -1,0 +1,136 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* §13 — the physical unit. One look: dark moulded plastic, a green LCD, three
+   chunky buttons. Every colour in the app is one of these; a hex value in a
+   component is a review failure. */
+:root {
+  --unit-body: #1c1c1e;
+  --unit-panel: #2a2a2e;
+  --unit-edge: #3a3a3f;
+  --lcd-bg: #0b2e13;
+  --lcd-digit: #7cfc9b;
+  --lcd-dim: #3e7a50;
+  --lcd-alert: #ff6b5a;
+  --pay-in: #2e9e5b;
+  --pay-bank: #c0392b;
+  --pay-player: #d68910;
+  --text: #f2f2f7;
+  --text-dim: #9a9aa2;
+
+  /* shadcn/ui's semantic names, pointed at the unit's palette so its primitives
+     come out in §13's colours. */
+  --background: var(--unit-body);
+  --foreground: var(--text);
+  --card: var(--unit-panel);
+  --card-foreground: var(--text);
+  --popover: var(--unit-panel);
+  --popover-foreground: var(--text);
+  --primary: var(--lcd-digit);
+  --primary-foreground: var(--lcd-bg);
+  --secondary: var(--unit-edge);
+  --secondary-foreground: var(--text);
+  --muted: var(--unit-edge);
+  --muted-foreground: var(--text-dim);
+  --accent: var(--unit-edge);
+  --accent-foreground: var(--text);
+  --destructive: var(--lcd-alert);
+  --border: var(--unit-edge);
+  --input: var(--unit-edge);
+  --ring: var(--lcd-digit);
+  --chart-1: var(--pay-in);
+  --chart-2: var(--pay-bank);
+  --chart-3: var(--pay-player);
+  --chart-4: var(--lcd-digit);
+  --chart-5: var(--lcd-dim);
+  --radius: 8px;
+  --sidebar: var(--unit-panel);
+  --sidebar-foreground: var(--text);
+  --sidebar-primary: var(--lcd-digit);
+  --sidebar-primary-foreground: var(--lcd-bg);
+  --sidebar-accent: var(--unit-edge);
+  --sidebar-accent-foreground: var(--text);
+  --sidebar-border: var(--unit-edge);
+  --sidebar-ring: var(--lcd-digit);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* §13's own tokens, as utilities: bg-unit-body, text-lcd-digit, border-unit-edge. */
+  --color-unit-body: var(--unit-body);
+  --color-unit-panel: var(--unit-panel);
+  --color-unit-edge: var(--unit-edge);
+  --color-lcd-bg: var(--lcd-bg);
+  --color-lcd-digit: var(--lcd-digit);
+  --color-lcd-dim: var(--lcd-dim);
+  --color-lcd-alert: var(--lcd-alert);
+  --color-pay-in: var(--pay-in);
+  --color-pay-bank: var(--pay-bank);
+  --color-pay-player: var(--pay-player);
+  --color-text: var(--text);
+  --color-text-dim: var(--text-dim);
+
+  /* §13 type: IBM Plex Mono with tabular figures for money, Inter for the rest. */
+  --font-sans: var(--font-inter);
+  --font-mono: var(--font-plex-mono);
+  --font-heading: var(--font-inter);
+
+  /* §13 shape: 8 px panels, 12 px the unit itself, 4 px keys. Nothing is round. */
+  --radius-sm: var(--radius-key);
+  --radius-md: var(--radius-panel);
+  --radius-lg: var(--radius-panel);
+  --radius-xl: var(--radius-unit);
+  --radius-key: 4px;
+  --radius-panel: 8px;
+  --radius-unit: 12px;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+  /* §13: every action is reachable by keyboard, with a visible focus ring. */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-lcd-digit;
+  }
+}
