@@ -21,8 +21,10 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 
-# Environment variables reach CI through a file, which can carry a stray newline
-# or space; a leading blank makes the CLI reject the ref as a malformed URL.
+# Environment variables and secrets arrive from a file or a web form and can
+# carry a stray newline or space. A leading blank makes the CLI reject the ref as
+# a malformed URL and the token as malformed, with an error that does not name the
+# real cause. Neither value is allowed to contain whitespace, so strip it.
 target_ref="$(printf '%s' "$1" | tr -d '[:space:]')"
 
 if [ -z "$target_ref" ]; then
@@ -34,6 +36,9 @@ if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
   echo "SUPABASE_ACCESS_TOKEN is not set" >&2
   exit 1
 fi
+
+SUPABASE_ACCESS_TOKEN="$(printf '%s' "$SUPABASE_ACCESS_TOKEN" | tr -d '[:space:]')"
+export SUPABASE_ACCESS_TOKEN
 
 # --yes: in a non-interactive runner the CLI would otherwise stop at its
 # confirmation prompt for hosted changes and the job would hang.
