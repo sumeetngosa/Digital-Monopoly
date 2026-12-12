@@ -32,13 +32,23 @@ if [ -z "$target_ref" ]; then
   exit 2
 fi
 
-if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
+SUPABASE_ACCESS_TOKEN="$(printf '%s' "${SUPABASE_ACCESS_TOKEN:-}" | tr -d '[:space:]')"
+
+if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
   echo "SUPABASE_ACCESS_TOKEN is not set" >&2
   exit 1
 fi
 
-SUPABASE_ACCESS_TOKEN="$(printf '%s' "$SUPABASE_ACCESS_TOKEN" | tr -d '[:space:]')"
 export SUPABASE_ACCESS_TOKEN
+
+# Link first. Linking is local configuration only — it reads the project through
+# the Management API and never touches the database — and it caches the project's
+# pooler URL. That matters: the direct database host resolves to IPv6, and both
+# GitHub's runners and many CI networks are IPv4-only, where a direct connection
+# fails with "IPv6 is not supported on your current network". The pooler is IPv4.
+# `link` needs no database password; the temporary login role covers that at push
+# time.
+supabase link --project-ref "$target_ref"
 
 # --yes: in a non-interactive runner the CLI would otherwise stop at its
 # confirmation prompt for hosted changes and the job would hang.
