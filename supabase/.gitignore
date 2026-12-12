@@ -1,0 +1,4 @@
+# Supabase CLI local state. Regenerated per machine, never committed.
+# https://supabase.com/docs/guides/local-development/cli/config
+.temp
+.branches

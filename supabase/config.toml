@@ -1,0 +1,54 @@
+# Supabase CLI configuration, for the local stack only (§4).
+#
+# `supabase/migrations/` is the only home for schema. `supabase/seed.sql` is
+# local-only: `supabase db reset` loads it, `supabase db push` never does.
+#
+# Key names here are tied to the Supabase CLI version. v3 renamed `[inbucket]`
+# to `[local_smtp]`, and a config written for v2 is rejected outright by v3
+# rather than warned about. The CI workflow pins a version and scripts/db-push.sh
+# documents the same pin; regenerate this file with `supabase init` from that
+# version instead of hand-editing key names.
+
+project_id = "hq-agents"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+# Must be the same major version as the staging project, or `db diff` produces
+# noise. Staging runs 17.
+major_version = 17
+
+[db.migrations]
+enabled = true
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[realtime]
+enabled = true
+
+[studio]
+enabled = true
+port = 54323
+
+[local_smtp]
+enabled = true
+port = 54324
+
+[storage]
+enabled = true
+file_size_limit = "50MiB"
+
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:3000"
+additional_redirect_urls = ["http://127.0.0.1:3000"]
+jwt_expiry = 3600

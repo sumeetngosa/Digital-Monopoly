@@ -1,0 +1,9 @@
+-- Local seed data.
+--
+-- Loaded by `supabase db reset` and by nothing else. `supabase db push` does not
+-- read this file and the CI workflow never passes `--include-seed`, so nothing
+-- here reaches staging or production. No real data is ever copied into it
+-- (§9 rule 18, §4: a preview game is a fake game).
+--
+-- Board data does not belong here: the 40 spaces of each set are seeded by a
+-- migration in Phase 1, so every environment has the same prices (CLAUDE.md).

@@ -1,0 +1,91 @@
+name: CI
+
+# The checks in CLAUDE.md, and the one path a migration takes to a hosted
+# database (§4). Pull requests and main, so a merge is checked the same way.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Reading the repository is all this needs. Migrations reach staging with the
+# Supabase access token, never with a repository write scope.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          # Lane A builds against Node 24; the runner matches it so a green local
+          # run does not turn red here for a reason that looks like a real failure.
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm run test
+
+      - name: Build
+        run: npm run build
+
+  secrets:
+    name: No secret values committed
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # §9 rule 19: `.env.example` holds names and no values, and a PR that adds
+      # a key-shaped string fails.
+      - name: Scan tracked files for key-shaped strings
+        run: scripts/check-secrets.sh
+
+  migrations:
+    name: Apply migrations to staging
+    runs-on: ubuntu-latest
+    # Deliberately not gated on `checks`: this is what puts a new migration into
+    # staging for the preview deployment to use, and it should not wait on the
+    # app's test suite. A bad migration fails here on its own.
+    #
+    # Two PRs pushing at once would race on the staging migration history, so
+    # these runs queue rather than cancel each other.
+    concurrency:
+      group: staging-migrations
+      cancel-in-progress: false
+    env:
+      # §11 names exactly these two for CI. No database password: the CLI mints
+      # a temporary login role over the pooler from the access token alone.
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          # Pinned, not `latest`: the key names in supabase/config.toml belong to
+          # this CLI version, and v3 rejects a config written for v2 outright.
+          version: 3.6.0
+
+      - name: Apply migrations to staging
+        run: scripts/db-push.sh "$SUPABASE_PROJECT_ID"
