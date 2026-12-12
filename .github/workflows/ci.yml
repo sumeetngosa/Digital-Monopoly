@@ -56,8 +56,12 @@ jobs:
 
       # §9 rule 19: `.env.example` holds names and no values, and a PR that adds
       # a key-shaped string fails.
+      #
+      # Invoked through bash: the team works on Windows hosts, which do not carry
+      # a file's executable bit, so the bit alone would be a fragile thing to
+      # depend on here.
       - name: Scan tracked files for key-shaped strings
-        run: scripts/check-secrets.sh
+        run: bash scripts/check-secrets.sh
 
   migrations:
     name: Apply migrations to staging
@@ -88,4 +92,4 @@ jobs:
           version: 3.6.0
 
       - name: Apply migrations to staging
-        run: scripts/db-push.sh "$SUPABASE_PROJECT_ID"
+        run: bash scripts/db-push.sh "$SUPABASE_PROJECT_ID"
