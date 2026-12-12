@@ -12,14 +12,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+# Concurrency is set per job, not for the whole workflow. Cancelling a superseded
+# run is right for the checks and wrong for a migration: killing `db push`
+# half-way through is exactly the state a migration must never be left in. The
+# migrations job therefore has its own group and is never cancelled.
 jobs:
   checks:
     name: Checks
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-checks-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -50,6 +53,9 @@ jobs:
   secrets:
     name: No secret values committed
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-secrets-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Check out
         uses: actions/checkout@v4
