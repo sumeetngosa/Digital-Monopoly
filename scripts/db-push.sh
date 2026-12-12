@@ -7,6 +7,13 @@
 # Called by .github/workflows/ci.yml with the staging project ref. A script rather
 # than an npm script, so package.json stays Lane A's file.
 #
+# This script targets the staging project and nothing else. The guard below is
+# what makes that true: in Phase 6, when a production project exists, a wrong
+# secret would otherwise let a pull request push migrations straight at it, and
+# the CLI would not warn anyone — it labels every project's default branch
+# "production", so the log reads the same either way. A production migration is
+# the product owner's job, in the last phase, and needs its own path.
+#
 # SUPABASE_ACCESS_TOKEN must be set. No database password is needed or accepted:
 # with no --password the CLI mints a temporary login role over the pooler, so no
 # password secret exists to leak (§9 rule 19, §11).
@@ -15,6 +22,15 @@
 # locally, because the key names in supabase/config.toml are tied to it.
 
 set -euo pipefail
+
+# The staging project, confirmed as the staging target by the product owner
+# through the lead on 2026-12-12, after `supabase link` labelled it "production".
+#
+# This is not a secret and does not need to be one: the same ref is in
+# NEXT_PUBLIC_SUPABASE_URL, which Next inlines into the browser bundle, so it is
+# already public in every deployment. §11 names SUPABASE_PROJECT_ID as the
+# variable; only its value stays in the environment.
+STAGING_PROJECT_REF="lehwuuqzlwqnhtyugboc"
 
 if [ "$#" -ne 1 ]; then
   echo "usage: $0 <project-ref>" >&2
@@ -30,6 +46,11 @@ target_ref="$(printf '%s' "$1" | tr -d '[:space:]')"
 if [ -z "$target_ref" ]; then
   echo "empty project ref" >&2
   exit 2
+fi
+
+if [ "$target_ref" != "$STAGING_PROJECT_REF" ]; then
+  echo "refusing to push: the target project ref '$target_ref' is not the staging project '$STAGING_PROJECT_REF'. This script only applies migrations to staging; a production migration is the product owner's, in the last phase." >&2
+  exit 1
 fi
 
 SUPABASE_ACCESS_TOKEN="$(printf '%s' "${SUPABASE_ACCESS_TOKEN:-}" | tr -d '[:space:]')"
