@@ -21,18 +21,21 @@ not from a setup afternoon.
 
 **Keys needed.** `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`,
 `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`,
-`SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_ID`. Two Supabase projects and one Clerk application,
-staging and production separated as in §4. Names only — the product owner adds the values, nobody
-on the team ever handles them.
+`SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_ID`. These are the **staging** values: one Supabase
+project and one Clerk application, with production separated from them as in §4. The production
+project is created in Phase 6 and does not exist during Phase 0, so no key here points at
+production and no migration is ever applied to one. Names only — the product owner adds the
+values, nobody on the team ever handles them.
 
 | Lane | Includes | `project.md` |
 |---|---|---|
 | **A — Dwight** | Next.js 16 App Router, TypeScript strict, Tailwind v4, shadcn/ui installed; `lib/app-config.ts` with `APP_NAME`; a health page that renders `APP_NAME`; Clerk provider, sign-in route and `middleware.ts`; the Supabase server and browser clients; the Vercel project with preview deployments on every PR. | §3, §4, §6.1, §10, §11 |
-| **B — Jim** | The Supabase staging and production projects; Supabase CLI wired with `supabase/migrations`; one no-op migration proving the pipeline; `.env.example` with names and no values; the GitHub Actions workflow that lints, typechecks, tests and applies migrations to staging on a PR; the branch protection that requires it. | §3, §4, §9 (rules 18, 19), §11 |
+| **B — Jim** | The Supabase **staging** project (production is created in Phase 6); Supabase CLI wired with `supabase/migrations`; one no-op migration proving the pipeline; `.env.example` with names and no values; the GitHub Actions workflow that lints, typechecks, tests and applies migrations to staging on a PR; the branch protection that requires it. | §3, §4, §9 (rules 18, 19), §11 |
 
 **Done when** a pull request produces a preview URL that loads the health page and signs in with
-Clerk; the same pull request shows green checks; the no-op migration is present in staging and
-absent from production; and no value of any key exists in the repository.
+Clerk; the same pull request shows green checks; the no-op migration is present in staging —
+production does not exist yet, so nothing is applied to it; and no value of any key exists in the
+repository.
 
 ---
 
