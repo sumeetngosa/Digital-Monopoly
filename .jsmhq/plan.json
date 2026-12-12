@@ -1,0 +1,63 @@
+{
+  "boards": [
+    {
+      "id": "B1",
+      "title": "Backlog",
+      "status": "active",
+      "order": 0
+    },
+    {
+      "id": "P0A",
+      "title": "Phase 0 — An empty app that builds and deploys",
+      "status": "planned",
+      "order": 1
+    }
+  ],
+  "tasks": [
+    {
+      "id": "P0A-T01",
+      "boardId": "P0A",
+      "title": "Scaffold the app and sign-in",
+      "ownerId": null,
+      "status": "todo",
+      "needs": [],
+      "prNumber": null,
+      "description": "Goal: an empty Next.js app that builds, deploys to a Vercel preview, and can sign in with Clerk. Nothing about the game yet.\n\nRead docs/project.md §3 (stack), §4 (environments), §6.1 (sign-in and shell), §10 (repo layout), §11 (environment variables), and CLAUDE.md. Use the installed Clerk and Supabase skills before writing integration code, and follow their current docs rather than memory.\n\nSteps:\n1. Next.js 16, App Router, TypeScript strict, Tailwind CSS v4, shadcn/ui installed. Repo layout exactly as §10 — create the folders even where they are empty for now.\n2. lib/app-config.ts exporting APP_NAME = \"The Banking Unit\". Nothing else in that file.\n3. A health page that renders APP_NAME and nothing hardcoded. It is the deploy check.\n4. Clerk: provider in app/layout.tsx, a sign-in route at app/(auth)/sign-in, and middleware.ts protecting everything else. Signed out, every route lands on sign-in.\n5. lib/supabase/server.ts and lib/supabase/client.ts using NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY. No service-role key in any client file.\n6. .gitignore keeps .env* out. .env.example is NOT yours — Jim owns it.\n\nNote: Jim's lane owns supabase/, .github/ and .env.example. Do not touch those. The keys are the product owner's to add; if a key is missing, say so and keep going on what you can.\n\nDone when: a PR produces a preview URL that loads the health page showing the app name; visiting any other route signed out lands on sign-in; signing in works and returns you to the app; the literal string \"The Banking Unit\" appears nowhere but lib/app-config.ts; npm run lint, npm run typecheck and npm run build all pass.",
+      "files": [
+        "app/",
+        "components/",
+        "lib/app-config.ts",
+        "lib/supabase/",
+        "middleware.ts",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "next.config.ts",
+        "postcss.config.mjs",
+        "components.json",
+        ".gitignore",
+        "next-env.d.ts"
+      ],
+      "doneWhen": "A PR preview URL loads the health page showing APP_NAME; signed out every route redirects to sign-in; Clerk sign-in works end to end; the app name is not hardcoded anywhere outside lib/app-config.ts; npm run lint, npm run typecheck and npm run build pass on the branch.",
+      "note": null
+    },
+    {
+      "id": "P0A-T02",
+      "boardId": "P0A",
+      "title": "Database pipeline and CI",
+      "ownerId": null,
+      "status": "todo",
+      "needs": [],
+      "prNumber": null,
+      "description": "Goal: two Supabase projects, a migration pipeline that cannot be done by hand, and CI that runs the checks on every PR. No tables yet — one no-op migration proves the pipeline.\n\nRead docs/project.md §3 (stack), §4 (environments and the database rules), §9 rules 18 and 19 (no production data in preview, no secrets in the repo), §11 (environment variables), and CLAUDE.md.\n\nSteps:\n1. Two Supabase projects: one staging, one production, as §4 requires. Ask the lead if a project or a key is missing — the keys are the product owner's to add, and you never handle their values.\n2. Supabase CLI wired to the repo: supabase/config.toml, supabase/migrations/ as the only home for schema, supabase/seed.sql for local only.\n3. One no-op migration that proves `supabase db reset` and `supabase db push` work end to end.\n4. .env.example listing every name in §11 with no values in it.\n5. .github/workflows: on every PR, run npm ci, npm run lint, npm run typecheck, npm run test, npm run build, and apply the migrations to the staging project using the supabase/setup-cli action with SUPABASE_ACCESS_TOKEN / SUPABASE_PROJECT_ID. Do not use npm scripts for the CLI, so package.json stays Lane A's file.\n6. Branch protection on main requiring that workflow. If it needs repository admin, ask the lead to ask the product owner.\n\nNote: npm run lint / typecheck / test / build are Dwight's scripts and will not exist until his task lands. Write the workflow anyway; it is expected to be red until then. Do not edit package.json.\n\nDone when: supabase db reset on a clean machine builds the schema from migrations with no manual step; the no-op migration is present in staging and absent from production; a PR shows the workflow running its checks; .env.example contains names and no values; and no key value exists anywhere in the repository.",
+      "files": [
+        "supabase/",
+        ".github/",
+        ".env.example",
+        "scripts/"
+      ],
+      "doneWhen": "supabase db reset rebuilds the schema from supabase/migrations on a clean machine; the no-op migration is applied in staging and not in production; a PR runs the CI workflow; .env.example lists the §11 names with no values; no secret value is committed.",
+      "note": null
+    }
+  ]
+}
