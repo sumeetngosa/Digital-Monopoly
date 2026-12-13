@@ -7,10 +7,12 @@ import { APP_NAME } from "@/lib/app-config";
  * screen is the §13 look rather than Clerk's default.
  *
  * **One card.** The unit's `Panel` is the surface, and Clerk's own card is
- * flattened by the appearance in `app/layout.tsx` — it was rendering a second
- * rounded rectangle offset from this one, which is the screen the product owner
- * photographed. The panel is not removed: the unit's surface is the one that
- * stays, because it is the app's.
+ * flattened into it rather than restyled by hand: `options.elevation: "flush"`
+ * on the provider in `app/layout.tsx` is Clerk's switch for drawing inside
+ * somebody else's container — it takes the card's border, corner, shadow and
+ * padding off — and `cardBox: "w-full"` keeps the 25rem card inside the panel
+ * instead of hanging off the panel's right edge. The panel is not removed: the
+ * unit's surface is the one that stays, because it is the app's.
  *
  * The name and the panel share a column, so the panel lines up under the name
  * rather than floating on an axis of its own.
