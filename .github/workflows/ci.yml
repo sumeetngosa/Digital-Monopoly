@@ -50,6 +50,37 @@ jobs:
       - name: Build
         run: npm run build
 
+  # The second layer: the routes that write, against a real Postgres with the
+  # migrations and RLS applied, and a real PostgREST in front of it. The `checks`
+  # job above runs the same routes against a mocked client and is blind to
+  # whether a policy will accept what a handler sends — which is how a route that
+  # could never start a game passed every check until someone clicked it.
+  #
+  # Separate job on purpose: it needs docker and about two minutes, and the fast
+  # checks should not wait for it. See tests/integration/README.md for which layer
+  # catches what.
+  integration:
+    name: Writing routes against the real schema
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ci-integration-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Exercise the writing routes
+        run: bash scripts/integration-test.sh
+
   secrets:
     name: No secret values committed
     runs-on: ubuntu-latest
