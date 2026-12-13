@@ -110,6 +110,10 @@ export async function GET(_request: Request, context: RouteContext) {
         .select("*")
         .eq("game_id", id)
         .overrideTypes<PlayerBalanceRow[], { merge: false }>(),
+      // One foreign-key path runs between these two tables —
+      // `holdings.space_id -> board_spaces.id` — so this embed needs no
+      // relationship named. Audited in P2T-T06 with the game/players pair in
+      // mind, where two paths run and a bare embed is refused outright.
       supabase
         .from("holdings")
         .select("*, space:board_spaces(*)")

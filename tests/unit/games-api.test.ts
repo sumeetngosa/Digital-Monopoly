@@ -194,6 +194,22 @@ describe("GET /api/games", () => {
     expect(body.data[0]).not.toHaveProperty("players");
   });
 
+  it("names the relationship in the embed, because two foreign keys run between these tables", async () => {
+    // `players.game_id -> games.id` and `games.winner_player_id -> players.id`
+    // both connect them, so a bare `players(count)` is ambiguous: PostgREST
+    // answers 300 PGRST201 rather than guessing. Reproduced against a real
+    // PostgREST, and fixed by naming the relationship the count comes through.
+    queue("games", { data: [], error: null });
+
+    await listGames();
+
+    expect(mocks.calls).toContainEqual({
+      table: "games",
+      method: "select",
+      args: ["*, players!players_game_id_fkey(count)"],
+    });
+  });
+
   it("scopes the query to the caller's own games", async () => {
     queue("games", { data: [], error: null });
 
