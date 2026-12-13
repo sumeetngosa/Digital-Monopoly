@@ -426,7 +426,9 @@ All routes are Next.js Route Handlers under `app/api`. All of them require a Cle
 all of them check that the game's `host_id` is the caller before doing anything. Errors are JSON:
 `{ error: { code, message } }`, with `400` validation, `401` no session, `403` not your game,
 `404` missing, `409` conflict (already owned, game ended, duplicate name), `422` rule refused
-(illegal build, bankrupt player), `429` too many writes.
+(illegal build, bankrupt player), `429` too many writes, `500` the server could not answer —
+the database refused or did not reply, which is not the caller's fault and is not dressed up as
+one.
 
 | Route | Method | Input | Output | Who may call |
 |---|---|---|---|---|
@@ -439,7 +441,7 @@ all of them check that the game's `host_id` is the caller before doing anything.
 | `/api/players/[id]` | `PATCH` | `{ name?, token?, colour?, sortOrder?, startingBalance? }` | The updated player | The game's host; `startingBalance` only while `setup` |
 | `/api/players/[id]` | `DELETE` | — | `204`. Refused if the player has any transaction | The game's host, while `setup` |
 | `/api/games/[id]/transactions` | `POST` | `{ kind, fromPlayerId?, toPlayerId?, amount, memo?, idempotencyKey }` | The written transaction(s) and the new balances | The game's host, while `active` |
-| `/api/games/[id]/collect` | `POST` | `{ collectorPlayerId, payers: [{ playerId, amount }], memo?, idempotencyKey }` | One batch: N debits plus one credit | The game's host, while `active` |
+| `/api/games/[id]/collect` | `POST` | `{ collectorPlayerId, payers: [{ playerId, amount }], memo?, idempotencyKey }` | One batch: one row per payer, each carrying the collector as its other end | The game's host, while `active` |
 | `/api/games/[id]/rent` | `POST` | `{ holdingId, payerPlayerId, diceTotal?, idempotencyKey }` | The rent, how it was worked out, and the written transaction | The game's host, while `active` |
 | `/api/games/[id]/holdings/[holdingId]` | `POST` | `{ action: "buy", playerId }` | The holding, owned, and the debit | The game's host, while `active` |
 | `/api/holdings/[id]` | `POST` | `{ action: "build_house" \| "build_hotel" \| "sell_house" \| "sell_hotel" \| "mortgage" \| "redeem", version }` | The holding after the change, and the transaction | The game's host, while `active` |
