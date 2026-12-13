@@ -380,7 +380,13 @@ export type ApiErrorCode =
   /** 422 rule refused — an illegal build, a bankrupt player */
   | "rule_refused"
   /** 429 too many writes */
-  | "too_many_writes";
+  | "too_many_writes"
+  /**
+   * 500 the server could not answer — the database refused or did not reply.
+   * Not the caller's fault, and the message says so rather than blaming them for
+   * something the server did.
+   */
+  | "server_error";
 
 /** CLAUDE.md: every route handler returns `{ data }` or `{ error: { code, message } }`. */
 export type ApiError = {
