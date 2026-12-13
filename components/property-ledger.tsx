@@ -1,5 +1,6 @@
 import type { BoardSpaceRow, HoldingWithSpace } from "@/lib/types";
 import { formatMoney } from "@/lib/money";
+import { groupColourClass } from "@/components/group-colour";
 import { Panel } from "@/components/ui/panel";
 import { cn } from "@/lib/utils";
 
@@ -18,12 +19,12 @@ type PropertyLedgerProps = {
  * §6.7's property ledger: every space of the board grouped by colour, showing
  * the owner, the houses, the mortgage state and the price.
  *
- * §13's rule is kept in the markup, not just in the intention: a group is
- * **always named in text**. The colour is a left edge beside the name and never
- * the only thing saying which group this is, so a banker who cannot separate
- * brown from dark blue can still read it.
+ * §13's rule is kept in the markup, not just in the intention. Each group is
+ * **named in text**, and each space carries the group's colour as a left edge
+ * beside that name — so a banker who cannot separate brown from dark blue can
+ * still read which group a space is in.
  *
- * Balances and prices are rendered as they arrive — `formatMoney` and nothing
+ * Prices and balances are rendered as they arrive: `formatMoney` and nothing
  * else formats money, and this component computes no amount of its own.
  */
 export function PropertyLedger({
@@ -34,7 +35,7 @@ export function PropertyLedger({
 }: PropertyLedgerProps) {
   const bySpaceId = new Map(holdings.map((holding) => [holding.space_id, holding]));
 
-  // Board order, and each group's spaces together. A space with no group — GO,
+  // Board order, with each group's spaces together. A space with no group — GO,
   // the corners, the cards and the taxes — is not a colour group at all, so it
   // is collected separately rather than given a colour it does not have.
   const groups: { name: string; spaces: BoardSpaceRow[] }[] = [];
@@ -55,7 +56,10 @@ export function PropertyLedger({
     <div className="flex flex-col gap-4">
       {groups.map((group) => (
         <Panel key={group.name} className="flex flex-col gap-2 p-4">
-          <h3 className="font-sans text-sm font-medium text-text">{group.name}</h3>
+          <h3 className="flex items-center gap-2 font-sans text-sm font-medium text-text">
+            <Edge className={groupColourClass(group.name)} />
+            {group.name}
+          </h3>
           <ul className="flex flex-col divide-y divide-unit-edge">
             {group.spaces.map((space) => (
               <SpaceRow
@@ -64,6 +68,7 @@ export function PropertyLedger({
                 holding={bySpaceId.get(space.id)}
                 playerNames={playerNames}
                 currencySymbol={currencySymbol}
+                edge={groupColourClass(group.name)}
               />
             ))}
           </ul>
@@ -72,7 +77,10 @@ export function PropertyLedger({
 
       {ungrouped.length > 0 ? (
         <Panel className="flex flex-col gap-2 p-4">
-          <h3 className="font-sans text-sm font-medium text-text">The rest of the board</h3>
+          <h3 className="flex items-center gap-2 font-sans text-sm font-medium text-text">
+            <Edge className={null} />
+            The rest of the board
+          </h3>
           <ul className="flex flex-col divide-y divide-unit-edge">
             {ungrouped.map((space) => (
               <SpaceRow
@@ -81,12 +89,26 @@ export function PropertyLedger({
                 holding={bySpaceId.get(space.id)}
                 playerNames={playerNames}
                 currencySymbol={currencySymbol}
+                edge={null}
               />
             ))}
           </ul>
         </Panel>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The group's colour as §13 asks for it: a left edge. A group §13 has no colour
+ * for keeps the space and loses the colour, so the rows stay aligned.
+ */
+function Edge({ className }: { className: string | null }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("h-4 w-1 shrink-0 rounded-key", className ?? "bg-transparent")}
+    />
   );
 }
 
@@ -99,11 +121,13 @@ function SpaceRow({
   holding,
   playerNames,
   currencySymbol,
+  edge,
 }: {
   space: BoardSpaceRow;
   holding?: HoldingWithSpace;
   playerNames: Record<string, string>;
   currencySymbol: string;
+  edge: string | null;
 }) {
   const ownerId = holding?.owner_player_id ?? null;
   const owner = ownerId === null ? "Unowned" : (playerNames[ownerId] ?? "Unowned");
@@ -112,6 +136,7 @@ function SpaceRow({
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 py-2">
       <div className="flex min-w-0 items-center gap-2">
+        <Edge className={edge} />
         <span className="truncate font-sans text-sm text-text">{space.name}</span>
         {space.price !== null ? (
           <span className="shrink-0 font-mono text-xs tabular-nums text-text-dim">

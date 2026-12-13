@@ -16,6 +16,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import TablePage from "@/app/(app)/games/[id]/page";
+import { groupColourClass } from "@/components/group-colour";
 
 const CURRENCY = "X";
 
@@ -196,5 +197,48 @@ describe("the table", () => {
     render(<TablePage />);
 
     expect(await screen.findByRole("alert")).toHaveProperty("textContent", "That game is not here.");
+  });
+});
+
+describe("the group colours", () => {
+  it("maps the board's own names, whatever case they arrive in", () => {
+    // The seed writes 'Brown', 'Dark Blue', 'Light Blue'; the lookup is the one
+    // place that knows what those mean.
+    expect(groupColourClass("Brown")).toBe("bg-group-brown");
+    expect(groupColourClass("dark blue")).toBe("bg-group-dark-blue");
+    expect(groupColourClass("Light Blue")).toBe("bg-group-light-blue");
+    expect(groupColourClass("  Green  ")).toBe("bg-group-green");
+  });
+
+  it("covers all eight of §13's groups", () => {
+    for (const name of [
+      "Brown",
+      "Light Blue",
+      "Pink",
+      "Orange",
+      "Red",
+      "Yellow",
+      "Green",
+      "Dark Blue",
+    ]) {
+      expect(groupColourClass(name), name).not.toBeNull();
+    }
+  });
+
+  it("gives no colour rather than a guessed one", () => {
+    // A name the board data gains before §13 learns it, and a space with no
+    // group at all, both keep the name and lose only the colour.
+    expect(groupColourClass("Chartreuse")).toBeNull();
+    expect(groupColourClass("")).toBeNull();
+  });
+
+  it("draws the colour on the ledger, beside the group's name", async () => {
+    stubGame();
+    const { container } = render(<TablePage />);
+
+    await screen.findByText("Brown");
+    // §13: the colour is an edge, and the name is written beside it.
+    expect(container.querySelectorAll(".bg-group-brown").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll(".bg-group-dark-blue").length).toBeGreaterThan(0);
   });
 });

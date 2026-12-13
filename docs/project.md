@@ -626,7 +626,20 @@ thing naming them.
 
 Group colours for the ledger come from the board itself — brown, light blue, pink, orange, red,
 yellow, green, dark blue — as a left edge on each space, always with the group's name written
-beside it, never colour alone.
+beside it, never colour alone. They are named as the board data names them, and six are the
+printed board's colours unchanged; brown and dark blue are lifted to keep their hue while clearing
+the 3:1 a non-text mark needs.
+
+| Token | Value | Group |
+|---|---|---|
+| `--group-brown` | `#C87148` | Brown |
+| `--group-light-blue` | `#AAE0FA` | Light Blue |
+| `--group-pink` | `#D93A96` | Pink |
+| `--group-orange` | `#F7941D` | Orange |
+| `--group-red` | `#ED1B24` | Red |
+| `--group-yellow` | `#FEF200` | Yellow |
+| `--group-green` | `#1FB25A` | Green |
+| `--group-dark-blue` | `#008CE5` | Dark Blue |
 
 ### Type and shape
 

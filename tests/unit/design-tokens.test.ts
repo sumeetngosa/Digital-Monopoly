@@ -3,7 +3,7 @@ import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // §13's tokens, exactly as written there: the twelve in the main table, then the
-// eight player colours of §6.3. If the document gains a token, this list is the
+// eight player colours of §6.3 and the eight group colours of the ledger. If the document gains a token, this list is the
 // one place that has to learn about it.
 const TOKENS = [
   "--unit-body",
@@ -26,6 +26,14 @@ const TOKENS = [
   "--player-blue",
   "--player-violet",
   "--player-pink",
+  "--group-brown",
+  "--group-light-blue",
+  "--group-pink",
+  "--group-orange",
+  "--group-red",
+  "--group-yellow",
+  "--group-green",
+  "--group-dark-blue",
 ];
 
 const TOKENS_FILE = join("app", "globals.css");

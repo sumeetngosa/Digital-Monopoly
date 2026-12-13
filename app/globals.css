@@ -35,6 +35,20 @@
   --player-violet: #b98ce8;
   --player-pink: #d98bb8;
 
+  /* §13's eight group colours for the property ledger, named as the board data
+     names them. Six are the printed board's colours; brown and dark blue are
+     lifted to keep their hue while clearing the 3:1 a non-text mark needs —
+     both aimed at 4.0 rather than at the threshold, so a later nudge cannot
+     quietly drop them under it. */
+  --group-brown: #c87148;
+  --group-light-blue: #aae0fa;
+  --group-pink: #d93a96;
+  --group-orange: #f7941d;
+  --group-red: #ed1b24;
+  --group-yellow: #fef200;
+  --group-green: #1fb25a;
+  --group-dark-blue: #008ce5;
+
   /* shadcn/ui's semantic names, pointed at the unit's palette so its primitives
      come out in §13's colours. */
   --background: var(--unit-body);
@@ -125,6 +139,14 @@
   --color-player-blue: var(--player-blue);
   --color-player-violet: var(--player-violet);
   --color-player-pink: var(--player-pink);
+  --color-group-brown: var(--group-brown);
+  --color-group-light-blue: var(--group-light-blue);
+  --color-group-pink: var(--group-pink);
+  --color-group-orange: var(--group-orange);
+  --color-group-red: var(--group-red);
+  --color-group-yellow: var(--group-yellow);
+  --color-group-green: var(--group-green);
+  --color-group-dark-blue: var(--group-dark-blue);
 
   /* §13 type: IBM Plex Mono with tabular figures for money, Inter for the rest. */
   --font-sans: var(--font-inter);
