@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   GAME_MESSAGES,
+  PLAYER_NAME_MAX_LENGTH,
+  PLAYER_TOKEN_MAX_LENGTH,
   GAME_NAME_MAX_LENGTH,
   boardSetFromPath,
   checkStatusChange,
@@ -10,6 +12,11 @@ import {
   isOwnableSpace,
   isRecord,
   isUuid,
+  isValidColour,
+  isValidSortOrder,
+  isValidStartingBalance,
+  isValidToken,
+  normalisePlayerName,
   normaliseGameName,
   unexpectedFailure,
 } from "@/lib/games";
@@ -151,5 +158,53 @@ describe("the failure the caller did not cause", () => {
 
     expect(failure.error.code).toBe("server_error");
     expect(failure.error.message).not.toBe(GAME_MESSAGES.invalidTransition);
+  });
+});
+
+describe("a player's fields (§6.3, §7)", () => {
+  it("names a player between one and twenty-four characters, trimmed", () => {
+    expect(normalisePlayerName("Alice")).toBe("Alice");
+    expect(normalisePlayerName("  Alice  ")).toBe("Alice");
+    expect(normalisePlayerName("x".repeat(PLAYER_NAME_MAX_LENGTH))).toHaveLength(
+      PLAYER_NAME_MAX_LENGTH,
+    );
+    expect(normalisePlayerName("x".repeat(PLAYER_NAME_MAX_LENGTH + 1))).toBeNull();
+    expect(normalisePlayerName("   ")).toBeNull();
+    expect(normalisePlayerName(7)).toBeNull();
+  });
+
+  it("checks a token's shape and not its value, because the contract lists none", () => {
+    expect(isValidToken("top hat")).toBe(true);
+    expect(isValidToken("x".repeat(PLAYER_TOKEN_MAX_LENGTH))).toBe(true);
+    expect(isValidToken("x".repeat(PLAYER_TOKEN_MAX_LENGTH + 1))).toBe(false);
+    expect(isValidToken("   ")).toBe(false);
+    expect(isValidToken(null)).toBe(false);
+  });
+
+  it("checks a colour is hex", () => {
+    expect(isValidColour("#7CFC9B")).toBe(true);
+    expect(isValidColour("#7cfc9b")).toBe(true);
+    expect(isValidColour("7CFC9B")).toBe(false);
+    expect(isValidColour("#7CFC9")).toBe(false);
+    expect(isValidColour("rebeccapurple")).toBe(false);
+  });
+
+  it("seats a player between nought and seven", () => {
+    expect(isValidSortOrder(0)).toBe(true);
+    expect(isValidSortOrder(7)).toBe(true);
+    expect(isValidSortOrder(8)).toBe(false);
+    expect(isValidSortOrder(-1)).toBe(false);
+    expect(isValidSortOrder(1.5)).toBe(false);
+    expect(isValidSortOrder("3")).toBe(false);
+  });
+
+  it("takes a starting balance of whole minor units, from nothing up to the ceiling", () => {
+    expect(isValidStartingBalance(0)).toBe(true);
+    expect(isValidStartingBalance(150000)).toBe(true);
+    expect(isValidStartingBalance(100000000)).toBe(true);
+    expect(isValidStartingBalance(100000001)).toBe(false);
+    expect(isValidStartingBalance(-1)).toBe(false);
+    expect(isValidStartingBalance(1500.5)).toBe(false);
+    expect(isValidStartingBalance("1500")).toBe(false);
   });
 });

@@ -23,6 +23,26 @@ import {
 export const GAME_NAME_MIN_LENGTH = 1;
 export const GAME_NAME_MAX_LENGTH = 60;
 
+/** §7: a player's name is 1–24 characters, unique inside its game. */
+export const PLAYER_NAME_MIN_LENGTH = 1;
+export const PLAYER_NAME_MAX_LENGTH = 24;
+
+/**
+ * §7 says a token is "one of the eight classic tokens" and never lists them, so
+ * this is a shape check and not a value check: something short enough to be a
+ * token. The list belongs in the contract, and the other lane is writing it
+ * there; inventing one here would put a second, silent source of truth in the
+ * database's path.
+ */
+export const PLAYER_TOKEN_MAX_LENGTH = 32;
+
+/** §7: seat order around the table, 0–7. */
+export const SORT_ORDER_MIN = 0;
+export const SORT_ORDER_MAX = 7;
+
+/** §9 rule 9's ceiling: 1,000,000.00, in minor units. */
+export const MONEY_MAX = 100000000;
+
 /** §8: `GET /api/games/[id]` returns the last 50 ledger rows. */
 export const RECENT_TRANSACTION_LIMIT = 50;
 
@@ -52,6 +72,25 @@ export const GAME_MESSAGES = {
   deleteWithHistory:
     "This game has a ledger, so it cannot be deleted. The ledger is the record.",
   statusUnchanged: "That is already this game's status.",
+  playerNotFound: "That player is not at this table.",
+  playerNameInvalid: `A player's name needs between ${PLAYER_NAME_MIN_LENGTH} and ${PLAYER_NAME_MAX_LENGTH} characters.`,
+  playerNameTaken: "Somebody at this table is already called that.",
+  tokenInvalid: "That is not a token this table can use.",
+  tokenTaken: "Another player already has that token.",
+  // No hex literal in this sentence: the design system's own test forbids one
+  // outside globals.css, and it is right to — a colour belongs to a token, and a
+  // message is not the place to introduce another.
+  colourInvalid: "A player's colour has to be a hex value.",
+  sortOrderInvalid: `Seats are numbered ${SORT_ORDER_MIN} to ${SORT_ORDER_MAX}.`,
+  startingBalanceInvalid:
+    "A starting balance is a whole number of pence or cents, up to 1,000,000.00.",
+  gameNotSetup: "Players can only be added before the game starts.",
+  playerRemovalOnlyInSetup: "Players can only be removed before the game starts.",
+  tableFull: "the board has eight tokens.",
+  startingBalanceOnlyInSetup:
+    "The starting balance can only be changed before the game starts.",
+  playerHasHistory:
+    "That player has a ledger, so they cannot be removed. The ledger is the record.",
 } as const;
 
 /**
@@ -182,6 +221,68 @@ export function isOwnableSpace(kind: SpaceKind): boolean {
 /** A parsed JSON body, narrowed without a cast: routes read untrusted input. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** §7: a player's name, or null if it cannot be one. Trimmed before measuring. */
+export function normalisePlayerName(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+
+  const name = raw.trim();
+
+  if (name.length < PLAYER_NAME_MIN_LENGTH || name.length > PLAYER_NAME_MAX_LENGTH) {
+    return null;
+  }
+
+  return name;
+}
+
+/**
+ * A token's **shape**, not its value. §7 says "one of the eight classic tokens"
+ * and the contract does not list them, so nothing here pretends to know which
+ * eight: a token is a short non-empty string, its uniqueness inside the game is
+ * the database's job, and which eight are offered is the screen's.
+ */
+export function isValidToken(raw: unknown): raw is string {
+  return (
+    typeof raw === "string" &&
+    raw.trim().length > 0 &&
+    raw.length <= PLAYER_TOKEN_MAX_LENGTH
+  );
+}
+
+/** §7: a hex colour. The palette for players is not enumerated in the contract. */
+export function isValidColour(raw: unknown): raw is string {
+  return typeof raw === "string" && /^#[0-9A-Fa-f]{6}$/.test(raw);
+}
+
+/** §7: seat order around the table, 0–7. */
+export function isValidSortOrder(raw: unknown): raw is number {
+  return (
+    typeof raw === "number" &&
+    Number.isInteger(raw) &&
+    raw >= SORT_ORDER_MIN &&
+    raw <= SORT_ORDER_MAX
+  );
+}
+
+/**
+ * A starting balance: whole minor units, from nothing up to §9 rule 9's ceiling.
+ *
+ * **Zero is allowed, and that is a judgement call** — flagged in the PR. §9 rule
+ * 9's "positive" is written about an amount keyed at the unit for a transaction,
+ * where a slip of the keypad becomes a debt; a starting balance of nothing is a
+ * player who begins broke, which a table can mean. It is one comparison if the
+ * product owner would rather it were refused.
+ */
+export function isValidStartingBalance(raw: unknown): raw is number {
+  return (
+    typeof raw === "number" &&
+    Number.isInteger(raw) &&
+    raw >= 0 &&
+    raw <= MONEY_MAX
+  );
 }
 
 /**

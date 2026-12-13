@@ -427,8 +427,9 @@ already the banker's (§9).
 
 All routes are Next.js Route Handlers under `app/api`. All of them require a Clerk session, and
 all of them check that the game's `host_id` is the caller before doing anything. Errors are JSON:
-`{ error: { code, message } }`, with `400` validation, `401` no session, `403` not your game,
-`404` missing, `409` conflict (already owned, game ended, duplicate name), `422` rule refused
+`{ error: { code, message } }`, with `400` validation, `401` no session, `404` missing — a game that
+is not the caller's answers the same as one that does not exist, so a `404` never says whether a
+game is there — `409` conflict (already owned, game ended, duplicate name), `422` rule refused
 (illegal build, bankrupt player), `429` too many writes, `500` the server could not answer —
 the database refused or did not reply, which is not the caller's fault and is not dressed up as
 one.
