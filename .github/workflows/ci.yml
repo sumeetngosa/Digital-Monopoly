@@ -76,8 +76,14 @@ jobs:
     # staging for the preview deployment to use, and it should not wait on the
     # app's test suite. A bad migration fails here on its own.
     #
+    # The job's name is the required status check on `main`, so renaming it
+    # silently leaves every pull request waiting for a check that no longer
+    # exists. `Apply migrations to staging` is fixed; change the steps, not this.
+    #
     # Two PRs pushing at once would race on the staging migration history, so
-    # these runs queue rather than cancel each other.
+    # these runs queue rather than cancel each other. Reading the history and
+    # pushing are one run and never two, so the script's comparison cannot land
+    # in a different run from its push.
     concurrency:
       group: staging-migrations
       cancel-in-progress: false
