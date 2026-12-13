@@ -200,6 +200,9 @@ every write with a clear message.
 refused with a readable message, a player can be renamed and recoloured, and a player with history
 cannot be deleted.
 
+**The eight tokens**, the modern set: top hat, thimble, boot, battleship, racecar, dog, cat and
+wheelbarrow. One per player, and unique inside a game (§7).
+
 ### §6.4 The banking unit — the four transactions
 
 | | |
@@ -603,6 +606,22 @@ things, on every screen.
 | `--pay-player` | `#D68910` | **PAY ANOTHER PLAYER** |
 | `--text` | `#F2F2F7` | Body text |
 | `--text-dim` | `#9A9AA2` | Secondary text |
+
+**The eight player colours** (§6.3), one per player, chosen at setup. Each is measured at 4.5:1
+or better against `--unit-panel`, the card background, so they clear the threshold for text and
+not merely the 3:1 one for non-text marks — a player's colour is a mark on a card, never the only
+thing naming them.
+
+| Token | Value |
+|---|---|
+| `--player-red` | `#EC6A52` |
+| `--player-orange` | `#E69F00` |
+| `--player-yellow` | `#E3D04A` |
+| `--player-green` | `#4FB477` |
+| `--player-teal` | `#45C4C4` |
+| `--player-blue` | `#6E9FE8` |
+| `--player-violet` | `#B98CE8` |
+| `--player-pink` | `#D98BB8` |
 
 Group colours for the ledger come from the board itself — brown, light blue, pink, orange, red,
 yellow, green, dark blue — as a left edge on each space, always with the group's name written
