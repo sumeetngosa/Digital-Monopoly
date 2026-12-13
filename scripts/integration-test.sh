@@ -10,8 +10,9 @@
 #
 #   bash scripts/integration-test.sh
 #
-# Needs docker. Takes about two minutes cold (two image pulls), about forty
-# seconds warm. It tears its containers down on exit, pass or fail.
+# Needs docker. Under a minute from a warm docker cache, about two minutes
+# cold while the images download. It tears its containers down on exit, pass or
+# fail.
 #
 # What it does: starts `postgres:17`, applies `supabase/migrations` in order,
 # loads the Supabase-shaped stub (roles, `auth.jwt()`, default privileges) and the

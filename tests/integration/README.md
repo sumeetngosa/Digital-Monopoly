@@ -16,7 +16,7 @@ suite could tell.** Here the database is real, and every assertion reads it back
 bash scripts/integration-test.sh
 ```
 
-Needs docker. **About 40 seconds warm, about 2 minutes cold** (two image pulls:
+Needs docker. **About 40 seconds warm, under a minute warm and about two minutes cold** (two image pulls:
 `postgres:17` and `postgrest/postgrest`). It starts its own containers, applies
 every migration in `supabase/migrations` in order, loads a Supabase-shaped stub
 and the fixtures, puts a real PostgREST in front, and tears the whole thing down
