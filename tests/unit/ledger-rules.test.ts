@@ -4,11 +4,13 @@ import {
   LEDGER_MESSAGES,
   MOVEMENT_KINDS,
   checkAmount,
+  checkCollect,
   checkMovement,
   isMovementKind,
   ledgerLines,
   movementRow,
   readTransactionResult,
+  rpcRefusal,
 } from "@/lib/ledger";
 import type { PlayerRow, TransactionRow } from "@/lib/types";
 
@@ -319,5 +321,116 @@ describe("reading the RPC's answer", () => {
     ]) {
       expect(readTransactionResult(bad)).toBeNull();
     }
+  });
+});
+
+describe("whether a collect fits the game (§2 step 10)", () => {
+  const players = [alice, bob, out];
+  const payer = (player: PlayerRow, amount = 1000) => ({ playerId: player.id, amount });
+
+  it("allows a collect of one payer, and of several", () => {
+    // One payer is legal and is not a different shape: a payment with a batch id.
+    expect(
+      checkCollect({
+        gameStatus: "active",
+        collectorPlayerId: alice.id,
+        payers: [payer(bob)],
+        players,
+      }).allowed,
+    ).toBe(true);
+  });
+
+  it("refuses a collect with nobody paying", () => {
+    const check = checkCollect({
+      gameStatus: "active",
+      collectorPlayerId: alice.id,
+      payers: [],
+      players,
+    });
+
+    expect(check).toMatchObject({ allowed: false, message: LEDGER_MESSAGES.payersRequired });
+  });
+
+  it("refuses a player collecting from themselves", () => {
+    const check = checkCollect({
+      gameStatus: "active",
+      collectorPlayerId: alice.id,
+      payers: [payer(alice)],
+      players,
+    });
+
+    expect(check).toMatchObject({
+      allowed: false,
+      message: LEDGER_MESSAGES.collectorIsAPayer,
+    });
+  });
+
+  it("refuses the same payer twice", () => {
+    const check = checkCollect({
+      gameStatus: "active",
+      collectorPlayerId: alice.id,
+      payers: [payer(bob), payer(bob, 2000)],
+      players,
+    });
+
+    expect(check).toMatchObject({ allowed: false, message: LEDGER_MESSAGES.payerTwice });
+  });
+
+  it("refuses anybody who is out, on either side of the collect", () => {
+    expect(
+      checkCollect({
+        gameStatus: "active",
+        collectorPlayerId: out.id,
+        payers: [payer(alice)],
+        players,
+      }),
+    ).toMatchObject({ allowed: false, message: LEDGER_MESSAGES.playerIsOut });
+
+    expect(
+      checkCollect({
+        gameStatus: "active",
+        collectorPlayerId: alice.id,
+        payers: [payer(out)],
+        players,
+      }),
+    ).toMatchObject({ allowed: false, message: LEDGER_MESSAGES.playerIsOut });
+  });
+
+  it("refuses a game that is not active, whoever is collecting", () => {
+    expect(
+      checkCollect({
+        gameStatus: "setup",
+        collectorPlayerId: alice.id,
+        payers: [payer(bob)],
+        players,
+      }),
+    ).toMatchObject({ allowed: false, code: "conflict" });
+  });
+});
+
+describe("the RPC's refusals, as §8's codes", () => {
+  const fallbacks = {
+    notFound: LEDGER_MESSAGES.gameNotFound,
+    notActive: LEDGER_MESSAGES.gameNotStarted,
+    refused: LEDGER_MESSAGES.movementNotAllowed,
+  };
+
+  it("maps each SQLSTATE the migrations wrote down", () => {
+    expect(rpcRefusal({ code: "22023" }, fallbacks).status).toBe(400);
+    expect(rpcRefusal({ code: "42501" }, fallbacks).status).toBe(404);
+    expect(rpcRefusal({ code: "P0002" }, fallbacks).status).toBe(404);
+    expect(rpcRefusal({ code: "55000" }, fallbacks)).toMatchObject({
+      status: 409,
+      code: "conflict",
+    });
+    expect(rpcRefusal({ code: "23505" }, fallbacks).status).toBe(409);
+    expect(rpcRefusal({ code: "P0001", message: "the board has eight tokens" }, fallbacks)).toMatchObject({
+      status: 422,
+      message: "the board has eight tokens",
+    });
+    expect(rpcRefusal({ code: "XX000" }, fallbacks)).toMatchObject({
+      status: 500,
+      code: "server_error",
+    });
   });
 });
