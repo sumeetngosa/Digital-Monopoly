@@ -54,13 +54,14 @@ the product is done.** Steps 1–5 are setup, 6–15 are a game night, 16–17 a
    the amount → press **PAY IN**. The balance rises.
 9. **To pay another player** (rent, buying a property from them): tap the paying player's card →
    key in the amount → press **PAY ANOTHER PLAYER** → the app asks which player is being paid →
-   tap the receiving player's card → press **PAY IN**. Two ledger rows in one atomic write: the
-   debit from the payer, the credit to the payee.
+   tap the receiving player's card → press **PAY IN**. One ledger row, written atomically,
+   carrying both ends: the payer debited and the payee credited by the same row.
 10. **To collect from several players** (a birthday, a card that charges everyone): tap **Collect**,
     then for each paying player tap their card, key in the amount and press **PAY ANOTHER PLAYER**.
     The unit shows the running total it has accumulated. When the last payer is done, tap the
-    collecting player's card and press **PAY IN** once: the collector is credited the whole
-    accumulated amount, and every debit and the single credit are written together in one batch.
+    collecting player's card and press **PAY IN** once: one ledger row per payer is written in
+    a single batch, each carrying the collector as its other end, so the collector is credited
+    the whole accumulated amount.
 11. **To buy a property**: tap the space in the ledger → **Buy for $260** → choose the buyer →
     the price is debited from the buyer and the space becomes theirs. The price comes from the
     board data, never from the screen (§9).
