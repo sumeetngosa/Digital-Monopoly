@@ -1,0 +1,89 @@
+import type { ComponentProps } from "react"
+import { LcdDisplay } from "@/components/lcd-display"
+import { cn } from "@/lib/utils"
+
+type PlayerCardProps = Omit<ComponentProps<"button">, "children" | "onSelect"> & {
+  /** The player's display name: the only thing stored about them (§9 rule 23). */
+  name: string
+  /** One of the eight classic tokens. Rendered as given; the setup screen chooses it. */
+  token: string
+  /** The player's colour, from the data (§7). Never a literal in source. */
+  colour: string
+  /** The balance in minor units, straight from the view (§7). */
+  balance: number
+  /** The currency symbol, read from the game's board set (§7). */
+  currencySymbol: string
+  /** §6.9: a bankrupt player is out of the game and cannot be charged. */
+  bankrupt?: boolean
+  /** §13: the inserted card lifts 4 px and gains a bright edge. */
+  inserted?: boolean
+  /** Called when the banker taps the card to insert it (§6.4). */
+  onSelect?: () => void
+}
+
+/**
+ * §6.3's card: the token, the name, the balance in the display, and the flags.
+ *
+ * The balance is an `LcdDisplay`, not digits with the same classes, because
+ * §6.11 says every balance uses the LCD treatment and a card that drew its own
+ * would be the first place that stopped being true.
+ *
+ * The player's colour is a left edge from the data, and it is never the only
+ * thing saying who this is: the token and the name are right there beside it.
+ *
+ * A bankrupt card stays **focusable** and is marked `aria-disabled` rather than
+ * `disabled`. A `disabled` button is removed from the tab order, which would
+ * take the player's name, balance and "Out" flag away from anyone using a
+ * keyboard — §6.9 wants them unchargeable, not unreadable. The click is refused
+ * here instead, so the card cannot be charged either way.
+ */
+function PlayerCard({
+  name,
+  token,
+  colour,
+  balance,
+  currencySymbol,
+  bankrupt = false,
+  inserted = false,
+  onSelect,
+  className,
+  ...props
+}: PlayerCardProps) {
+  return (
+    <button
+      type="button"
+      data-slot="player-card"
+      data-bankrupt={bankrupt || undefined}
+      data-inserted={inserted || undefined}
+      aria-disabled={bankrupt || undefined}
+      aria-pressed={inserted}
+      style={{ borderLeftColor: colour }}
+      onClick={() => {
+        if (bankrupt) return
+        onSelect?.()
+      }}
+      className={cn(
+        // 4 px on the left is the player's colour; the rest is the unit's edge.
+        "flex w-32 shrink-0 flex-col gap-2 rounded-panel border border-unit-edge border-l-4 bg-unit-panel p-3 text-left",
+        // §13: the lift is the app's only animation, so only transform moves.
+        "transition-transform outline-none select-none",
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lcd-digit",
+        "motion-reduce:translate-y-0 motion-reduce:transition-none",
+        inserted && "-translate-y-1 border-lcd-digit",
+        bankrupt && "opacity-60",
+        className
+      )}
+      {...props}
+    >
+      <span className="flex items-center gap-2">
+        <span className="text-lg">{token}</span>
+        <span className="truncate font-sans text-sm font-medium text-text">{name}</span>
+      </span>
+      <LcdDisplay amount={balance} currencySymbol={currencySymbol} className="px-2 py-1" />
+      {bankrupt ? <span className="text-xs font-medium text-text-dim">Out</span> : null}
+    </button>
+  )
+}
+
+export { PlayerCard }
+export type { PlayerCardProps }
