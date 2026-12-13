@@ -1,4 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach } from "vitest";
 import { describe, expect, it, vi } from "vitest";
 import { APP_NAME } from "@/lib/app-config";
@@ -99,6 +101,26 @@ describe("what the app tells Clerk to draw", () => {
     // every rule in `@layer utilities` — so `elements` was a list of classes
     // that never applied. app/globals.css declares where this layer sits.
     expect(appearance().cssLayerName).toBe("clerk");
+  });
+
+  it("declares that layer before Tailwind's utilities, which is the other half", () => {
+    // The two halves are silent in both directions. `cssLayerName` alone puts
+    // Clerk's rules in a layer but does not say where it sits; the statement
+    // alone does nothing if Clerk is not told to use the name. Tidy either one
+    // away and the screen goes back to two rectangles and invisible text with
+    // nothing failing — which is what this test is for. The page itself is
+    // checked by looking at it; this only stops the wiring being undone.
+    const css = readFileSync(join("app", "globals.css"), "utf8");
+    const statement = css.match(/@layer\s+([^;{}]+);/)?.[1];
+    expect(statement, "globals.css declares no layer order").toBeDefined();
+
+    const order = (statement ?? "").split(",").map((name) => name.trim());
+    // The name has to be the one the provider asks for, not just any name.
+    expect(order).toContain(appearance().cssLayerName);
+    expect(order.indexOf("clerk")).toBeLessThan(order.indexOf("utilities"));
+    // A `@layer` statement may precede `@import`; a rule may not. If this ever
+    // moves below the import the browser drops the whole statement.
+    expect(css.indexOf("@layer theme")).toBeLessThan(css.indexOf('@import "tailwindcss"'));
   });
 
   it("flattens Clerk's card, so the panel is the only surface", () => {
