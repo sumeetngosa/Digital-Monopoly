@@ -129,8 +129,25 @@
   html {
     @apply font-sans;
   }
-  /* §13: every action is reachable by keyboard, with a visible focus ring. */
+  /* §13: every action is reachable by keyboard, with a visible focus ring. The
+     ring is --lcd-digit, which is 13:1 against the unit body — it is meant to
+     be seen from across a table. */
   :focus-visible {
     @apply outline-2 outline-offset-2 outline-lcd-digit;
+  }
+
+  /* §13: the inserted card's 4 px lift is the app's only animation, and
+     `prefers-reduced-motion` removes it. Nothing else moves, so this is the
+     whole of the app's motion, and it is stated here rather than in the card
+     slot so no later screen can add an animation that ignores the setting. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
