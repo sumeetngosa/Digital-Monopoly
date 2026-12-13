@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Apply pending migrations from supabase/migrations to a Supabase project.
+# Apply this branch's pending migrations to the staging Supabase project.
 #
 #   scripts/db-push.sh <project-ref>
 #
@@ -20,6 +20,34 @@
 #
 # The Supabase CLI version is pinned in the CI workflow. Use the same version
 # locally, because the key names in supabase/config.toml are tied to it.
+#
+# ---------------------------------------------------------------------------
+# Why this is not a bare `db push`
+# ---------------------------------------------------------------------------
+#
+# Both lanes share one staging project, so "apply this branch's migrations" is a
+# question about two histories rather than a one-way push. A branch whose
+# migrations staging already holds is *behind*, not wrong — but the CLI refuses
+# it with `Remote migration versions not found in local migrations directory`,
+# which is the same message it gives for a genuine divergence. Those two need
+# opposite answers, so the state is read first and the three cases told apart:
+#
+#   behind    Every version this branch carries is already in staging, and
+#             staging holds versions it does not. There is nothing of ours to
+#             apply, and §4 lets a preview run against the schema staging has.
+#             Passes, naming the versions this branch does not carry.
+#   apply     This branch carries versions staging has never seen, and is
+#             missing none of staging's. Push them, exactly as before.
+#   diverged  Both at once. Ours would be applied on top of a schema we cannot
+#             see, so this fails and asks for a rebase: guessing is worse than
+#             stopping, and a rebase is the fix either way.
+#
+# Neither `supabase migration repair` nor `supabase db pull` is used here, and
+# neither may be. Repair rewrites the shared migration table — marking another
+# lane's applied migrations as reverted — and pull would write that lane's
+# schema into this branch as a new migration under this branch's name. The safe
+# reading of "staging is ahead" is that the branch is behind, not that the
+# shared database is wrong.
 
 set -euo pipefail
 
@@ -60,6 +88,11 @@ if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
   exit 1
 fi
 
+if ! command -v jq >/dev/null 2>&1; then
+  echo "jq is not installed; it is needed to read the migration history" >&2
+  exit 1
+fi
+
 export SUPABASE_ACCESS_TOKEN
 
 # Link first. Linking is local configuration only — it reads the project through
@@ -71,6 +104,54 @@ export SUPABASE_ACCESS_TOKEN
 # time.
 supabase link --project-ref "$target_ref"
 
+# Versions staging holds that this branch does not. Reads the JSON on stdin.
+#
+# `migration list` is the only command that reports both histories at once, and
+# its JSON carries an empty string on whichever side a version is missing from:
+# `{"local":"","remote":"20261213070000"}` is a version staging has applied and
+# this branch has no file for. Its human "Target: ..." line goes to stderr, so
+# stdout stays parseable.
+remote_only() {
+  jq -r '.migrations[] | select((.local // "") == "" and (.remote // "") != "") | .remote'
+}
+
+# Versions this branch carries that staging has never seen. Reads the JSON on stdin.
+local_only() {
+  jq -r '.migrations[] | select((.remote // "") == "" and (.local // "") != "") | .local'
+}
+
+# Failing to read the history fails the job. There is deliberately no fallback to
+# a bare `db push`: that would restore the behaviour this exists to replace, and
+# it would do it silently, on the one run where someone needed to know.
+if ! history_json="$(supabase migration list --remote="$target_ref" --output-format json)"; then
+  echo "could not read the migration history from staging; applying nothing" >&2
+  exit 1
+fi
+
+missing_here="$(remote_only <<<"$history_json")"
+ours_to_apply="$(local_only <<<"$history_json")"
+
+if [ -n "$missing_here" ] && [ -n "$ours_to_apply" ]; then
+  echo "refusing to push: this branch and staging have diverged." >&2
+  echo "staging holds versions this branch does not:" >&2
+  while IFS= read -r version; do printf '  %s\n' "$version" >&2; done <<<"$missing_here"
+  echo "and this branch holds versions staging has never seen:" >&2
+  while IFS= read -r version; do printf '  %s\n' "$version" >&2; done <<<"$ours_to_apply"
+  echo "rebase this branch onto main so the two histories agree, then push again." >&2
+  exit 1
+fi
+
+if [ -n "$missing_here" ]; then
+  echo "this branch is behind staging: it has no migrations of its own to apply."
+  echo "staging holds these versions, and this branch does not:"
+  while IFS= read -r version; do printf '  %s\n' "$version"; done <<<"$missing_here"
+  echo "the preview runs against the schema staging already has. Rebase onto main to carry them."
+  exit 0
+fi
+
+# Either the two histories agree, or this branch has versions staging has not
+# seen. Both are the ordinary push.
+#
 # --yes: in a non-interactive runner the CLI would otherwise stop at its
 # confirmation prompt for hosted changes and the job would hang.
 exec supabase db push --remote="$target_ref" --yes
