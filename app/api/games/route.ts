@@ -66,7 +66,7 @@ export async function GET() {
   // banker's rows as well; the filter is the second gate, never the only one.
   const { data, error } = await supabase
     .from("games")
-    .select("*, players(count)")
+    .select("*, players!players_game_id_fkey(count)")
     .eq("host_id", userId)
     .order("updated_at", { ascending: false })
     .overrideTypes<GameListRow[], { merge: false }>();
