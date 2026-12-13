@@ -49,38 +49,60 @@ function PlayerCard({
   className,
   ...props
 }: PlayerCardProps) {
-  return (
-    <button
-      type="button"
-      data-slot="player-card"
-      data-bankrupt={bankrupt || undefined}
-      data-inserted={inserted || undefined}
-      aria-disabled={bankrupt || undefined}
-      aria-pressed={inserted}
-      style={{ borderLeftColor: colour }}
-      onClick={() => {
-        if (bankrupt) return
-        onSelect?.()
-      }}
-      className={cn(
-        // 4 px on the left is the player's colour; the rest is the unit's edge.
-        "flex w-32 shrink-0 flex-col gap-2 rounded-panel border border-unit-edge border-l-4 bg-unit-panel p-3 text-left",
-        // §13: the lift is the app's only animation, so only transform moves.
-        "transition-transform outline-none select-none",
-        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lcd-digit",
-        "motion-reduce:translate-y-0 motion-reduce:transition-none",
-        inserted && "-translate-y-1 border-lcd-digit",
-        bankrupt && "opacity-60",
-        className
-      )}
-      {...props}
-    >
+  const shared = {
+    "data-slot": "player-card",
+    "data-bankrupt": bankrupt || undefined,
+    "data-inserted": inserted || undefined,
+    style: { borderLeftColor: colour },
+    className: cn(
+      // 4 px on the left is the player's colour; the rest is the unit's edge.
+      "flex w-32 shrink-0 flex-col gap-2 rounded-panel border border-unit-edge border-l-4 bg-unit-panel p-3 text-left",
+      // §13: the lift is the app's only animation, so only transform moves.
+      "transition-transform outline-none select-none",
+      "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lcd-digit",
+      "motion-reduce:translate-y-0 motion-reduce:transition-none",
+      inserted && "-translate-y-1 border-lcd-digit",
+      bankrupt && "opacity-60",
+      className
+    ),
+  } as const
+
+  const content = (
+    <>
       <span className="flex items-center gap-2">
         <span className="text-lg">{token}</span>
         <span className="truncate font-sans text-sm font-medium text-text">{name}</span>
       </span>
       <LcdDisplay amount={balance} currencySymbol={currencySymbol} className="px-2 py-1" />
       {bankrupt ? <span className="text-xs font-medium text-text-dim">Out</span> : null}
+    </>
+  )
+
+  // A card with nothing to select is not a button. On the table the cards are
+  // read, not pressed — the keypad is Phase 3 — and a focusable control that
+  // does nothing is worse than no control at all. The card still shows
+  // everything either way, and still says "Out" for a bankrupt player.
+  //
+  // `props` is not spread here: it is typed for a button, and a card that is
+  // not one has no business carrying a button's attributes. Anything a caller
+  // passes beyond the card's own fields applies when the card is interactive.
+  if (onSelect === undefined) {
+    return <div {...shared}>{content}</div>
+  }
+
+  return (
+    <button
+      type="button"
+      {...shared}
+      aria-disabled={bankrupt || undefined}
+      aria-pressed={inserted}
+      onClick={() => {
+        if (bankrupt) return
+        onSelect()
+      }}
+      {...props}
+    >
+      {content}
     </button>
   )
 }

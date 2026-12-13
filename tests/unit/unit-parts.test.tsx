@@ -55,10 +55,19 @@ describe("the player card", () => {
     expect(screen.getByText("X1,500.00")).toBeDefined();
   });
 
-  it("is a button, so it is reachable by keyboard", () => {
-    render(<PlayerCard {...alice} />);
+  it("is a button when there is something to select, so it is reachable by keyboard", () => {
+    render(<PlayerCard {...alice} onSelect={vi.fn()} />);
 
     expect(screen.getByRole("button").tagName).toBe("BUTTON");
+  });
+
+  it("is not a button when there is nothing to select", () => {
+    // The table reads the cards; the keypad that presses them is Phase 3. A
+    // focusable control that does nothing is worse than no control at all.
+    render(<PlayerCard {...alice} />);
+
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText("Alice")).toBeDefined();
   });
 
   it("reports the balance's negative state without relying on colour", () => {
@@ -89,7 +98,7 @@ describe("the player card", () => {
   });
 
   it("reports the inserted state, which is the lift", () => {
-    render(<PlayerCard {...alice} inserted />);
+    render(<PlayerCard {...alice} inserted onSelect={vi.fn()} />);
 
     const card = screen.getByRole("button");
     expect(card.getAttribute("aria-pressed")).toBe("true");
@@ -97,7 +106,7 @@ describe("the player card", () => {
   });
 
   it("honours prefers-reduced-motion, so the lift can be removed", () => {
-    render(<PlayerCard {...alice} inserted />);
+    render(<PlayerCard {...alice} inserted onSelect={vi.fn()} />);
 
     // jsdom applies no stylesheet, so the media query cannot be evaluated here;
     // what can be checked is that the card carries the rule that answers it.
@@ -114,7 +123,7 @@ describe("the card slot", () => {
   ];
 
   it("lays the players out as cards", () => {
-    render(<CardSlot players={players} currencySymbol={SYMBOL} />);
+    render(<CardSlot players={players} currencySymbol={SYMBOL} onInsert={vi.fn()} />);
 
     expect(screen.getAllByRole("button")).toHaveLength(2);
     expect(screen.getByText("Alice")).toBeDefined();
@@ -122,7 +131,14 @@ describe("the card slot", () => {
   });
 
   it("marks the inserted card and no other", () => {
-    render(<CardSlot players={players} currencySymbol={SYMBOL} insertedPlayerId="p2" />);
+    render(
+      <CardSlot
+        players={players}
+        currencySymbol={SYMBOL}
+        insertedPlayerId="p2"
+        onInsert={vi.fn()}
+      />,
+    );
 
     const [alice, bob] = screen.getAllByRole("button");
     expect(alice.getAttribute("aria-pressed")).toBe("false");
