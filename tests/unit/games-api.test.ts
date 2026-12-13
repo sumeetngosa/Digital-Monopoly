@@ -208,6 +208,14 @@ describe("GET /api/games", () => {
       method: "select",
       args: ["*, players!players_game_id_fkey(count)"],
     });
+
+    // And specifically *not* the other valid name: `games_winner_player_id_fkey`
+    // also returns 200 and counts the game's winner instead — 0 while a game is
+    // in progress, 1 once it has finished. Against a real PostgREST on a game
+    // with eight players the two answer 8 and 0, so this is the difference
+    // between a right number and a plausible wrong one.
+    const select = mocks.calls.find((call) => call.method === "select");
+    expect(select?.args[0]).not.toContain("games_winner_player_id_fkey");
   });
 
   it("scopes the query to the caller's own games", async () => {
