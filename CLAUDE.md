@@ -90,6 +90,8 @@ Ask the product owner before you do any of these. They are not judgement calls:
 
 - A reviewer writes to you on the PR. Answer every comment: fix it, or say why not, in a reply.
   Never resolve a comment by silently pushing a change.
+- If you rewrite a branch under review — a rebase, or any force-push — say so on the PR as you do
+  it. The diff the reviewer already read has changed, and a green check does not tell them that.
 - While your task is in review, start your next task. Do not wait for the merge.
 - If the review asks for a change to the shared contract, that is a stop-and-ask: bring it to the
   lead before you push.
