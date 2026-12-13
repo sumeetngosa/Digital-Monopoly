@@ -59,9 +59,9 @@ the product is done.** Steps 1–5 are setup, 6–15 are a game night, 16–17 a
 10. **To collect from several players** (a birthday, a card that charges everyone): tap **Collect**,
     then for each paying player tap their card, key in the amount and press **PAY ANOTHER PLAYER**.
     The unit shows the running total it has accumulated. When the last payer is done, tap the
-    collecting player's card and press **PAY IN** once: one ledger row per payer is written in
-    a single batch, each carrying the collector as its other end, so the collector is credited
-    the whole accumulated amount.
+    collecting player's card and press **PAY IN** once: one ledger row per payer is written
+    together in a single batch, each carrying the collector as its other end, so the collector is
+    credited the whole accumulated amount.
 11. **To buy a property**: tap the space in the ledger → **Buy for $260** → choose the buyer →
     the price is debited from the buyer and the space becomes theirs. The price comes from the
     board data, never from the screen (§9).
