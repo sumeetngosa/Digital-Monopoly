@@ -22,6 +22,11 @@ import { Slot } from "radix-ui"
  * an alpha-blended background darkens PAY IN enough to drop its label to 4.29:1.
  * The hover state is the edge instead — `border-current` draws it in the label's
  * own colour, which is already the token measured to pass here.
+ *
+ * Each key's meaning is its words — PAY IN, PAY BANK, PAY ANOTHER PLAYER. §13
+ * forbids carrying meaning in colour alone, so the label is not decoration: a
+ * key that dropped its text for a bare colour or an icon would be unreadable to
+ * anyone who cannot separate the three by hue.
  */
 const buttonVariants = cva(
   "group/button inline-flex shrink-0 items-center justify-center gap-2 rounded-key border border-transparent bg-clip-padding font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lcd-digit active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5",

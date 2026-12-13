@@ -20,6 +20,7 @@ const TOKENS = [
 ];
 
 const TOKENS_FILE = join("app", "globals.css");
+const CONTRACT_FILE = join("docs", "project.md");
 const SCANNED_DIRECTORIES = ["app", "components", "lib"];
 
 const HEX = /#[0-9a-fA-F]{3,8}\b/;
@@ -51,6 +52,27 @@ describe("§13's tokens", () => {
     });
 
     expect(counts.filter((entry) => entry.definitions !== 1)).toEqual([]);
+  });
+
+  it("hold the values §13's table gives them", () => {
+    // The palette lives in two places — the contract and the stylesheet — and a
+    // value changed in one of them alone is invisible until someone looks. This
+    // is what caught the drift when `--lcd-dim` was lightened.
+    const table = new Map<string, string>();
+    for (const line of readFileSync(join(process.cwd(), CONTRACT_FILE), "utf8").split("\n")) {
+      const row = line.match(/^\|\s*`(--[a-z-]+)`\s*\|\s*`(#[0-9a-fA-F]{3,8})`\s*\|/);
+      if (row) table.set(row[1], row[2].toLowerCase());
+    }
+
+    const mismatches = TOKENS.map((token) => {
+      const inContract = table.get(token);
+      const inStylesheet = css
+        .match(new RegExp(`${token}\\s*:\\s*(#[0-9a-fA-F]{3,8})`))?.[1]
+        ?.toLowerCase();
+      return { token, inContract, inStylesheet };
+    }).filter((entry) => entry.inContract !== entry.inStylesheet);
+
+    expect(mismatches).toEqual([]);
   });
 
   it("are the only colours in the project: no hex outside app/globals.css", () => {
