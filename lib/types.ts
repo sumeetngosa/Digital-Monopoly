@@ -371,7 +371,17 @@ export type ApiErrorCode =
   | "validation"
   /** 401 no session */
   | "no_session"
-  /** 403 not your game */
+  /**
+   * 403 a game that is not the caller's.
+   *
+   * **Nothing returns this today.** With the caller's own token, a game that is
+   * not theirs and a game that does not exist are indistinguishable — RLS makes
+   * the first invisible — so the games routes answer `404` for both, and §8 now
+   * says so. The member stays because routes that *can* tell the two apart, or a
+   * future one that looks a game up under a different identity, will want it; and
+   * because removing a union member while another lane is mid-task against it
+   * costs more than one unused value.
+   */
   | "not_your_game"
   /** 404 missing */
   | "not_found"
