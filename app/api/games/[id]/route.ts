@@ -3,7 +3,6 @@ import { NextResponse } from "next/server";
 
 import {
   GAME_MESSAGES,
-  OWNABLE_KINDS,
   apiError,
   checkStatusChange,
   isGameStatus,
@@ -333,55 +332,54 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
   }
 
-  // Starting a game seeds one unowned holding per ownable space (§2 step 5). The
-  // upsert is idempotent, so a start that half-happened can simply be repeated,
-  // and it runs *before* the status changes: a failure here leaves the game in
-  // `setup` with unowned holdings, which is harmless, where the other order would
-  // leave an active game with no property at all.
+  // **Starting is one step, and it is a function's step.** Seeding the holdings
+  // and moving the game to `active` are the same act, and neither order works
+  // from here: the holdings may be written only while the game is `active` (§7),
+  // so seeding first is refused outright, and flipping the status first is two
+  // writes that can leave an active game with no property at all.
+  //
+  // `public.start_game` does both inside one transaction, takes the game's row
+  // lock so two starts cannot both find `setup`, and is refused for a game that
+  // is not in `setup`. §9 rule 11 asks exactly this of a multi-row write.
   if (updates.status === "active") {
-    const { data: spaces, error: spacesError } = await supabase
-      .from("board_spaces")
-      .select("id")
-      .eq("board_set", game.board_set)
-      .in("kind", [...OWNABLE_KINDS])
-      .overrideTypes<{ id: string }[], { merge: false }>();
+    const { error: startError } = await supabase.rpc("start_game", { p_game_id: id });
 
-    if (spacesError) {
-      logRoute("PATCH /api/games/[id]", 500, startedAt, `pg=${spacesError.code}`);
+    if (startError) {
+      return refuseStart(startError, startedAt, id);
+    }
+
+    // Read back through the same typed query that found it: the function returns
+    // nothing rather than a shape this client cannot type.
+    const { data: startedRows, error: readError } = await supabase
+      .from("games")
+      .select("*")
+      .eq("id", id)
+      .eq("host_id", userId)
+      .limit(1)
+      .overrideTypes<GameRow[], { merge: false }>();
+
+    const started = startedRows?.[0] ?? null;
+
+    if (readError || !started) {
+      logRoute("PATCH /api/games/[id]", 500, startedAt, `pg=${readError?.code ?? "no row"}`);
       return NextResponse.json(unexpectedFailure(), { status: 500 });
     }
 
-    const rows = (spaces ?? []).map((space) => ({
-      game_id: id,
-      space_id: space.id,
-      owner_player_id: null,
-      houses: 0,
-      mortgaged: false,
-    }));
+    logRoute("PATCH /api/games/[id]", 200, startedAt, `game=${id} started`);
 
-    const { error: seedError } = await supabase
-      .from("holdings")
-      .upsert(rows, { onConflict: "game_id,space_id", ignoreDuplicates: true });
-
-    if (seedError) {
-      logRoute("PATCH /api/games/[id]", 500, startedAt, `pg=${seedError.code}`);
-      return NextResponse.json(unexpectedFailure(), { status: 500 });
-    }
+    return NextResponse.json({ data: started } satisfies ApiResponse<GameRow>);
   }
 
-  // The update is scoped to `setup` when the game is starting, so two starts
-  // racing cannot both win: the second finds no row and is refused (§9 rule 10).
-  let update = supabase
+  // Renames and endings, which are one row each. Starting never reaches here: it
+  // is the function above, status and property together.
+  const { data: updatedRows, error: updateError } = await supabase
     .from("games")
-    .update({ ...updates, ...(updates.status === "ended" ? { ended_at: new Date().toISOString() } : {}) })
+    .update({
+      ...updates,
+      ...(updates.status === "ended" ? { ended_at: new Date().toISOString() } : {}),
+    })
     .eq("id", id)
-    .eq("host_id", userId);
-
-  if (updates.status === "active") {
-    update = update.eq("status", "setup");
-  }
-
-  const { data: updatedRows, error: updateError } = await update
+    .eq("host_id", userId)
     .select("*")
     .overrideTypes<GameRow[], { merge: false }>();
 
@@ -393,15 +391,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 
   if (!updated) {
-    // A start is guarded on `setup`, so matching no row means another start got
-    // there first. Any other update matching no row means the game is gone.
-    if (updates.status === "active") {
-      logRoute("PATCH /api/games/[id]", 409, startedAt, `game=${id} lost the race`);
-      return NextResponse.json(apiError("conflict", GAME_MESSAGES.alreadyActive), {
-        status: 409,
-      });
-    }
-
+    // The game was read a moment ago, so matching no row here means it is gone.
     logRoute("PATCH /api/games/[id]", 404, startedAt, `game=${id} vanished`);
     return NextResponse.json(apiError("not_found", GAME_MESSAGES.gameNotFound), {
       status: 404,
@@ -411,6 +401,44 @@ export async function PATCH(request: Request, context: RouteContext) {
   logRoute("PATCH /api/games/[id]", 200, startedAt, `game=${id}`);
 
   return NextResponse.json({ data: updated } satisfies ApiResponse<GameRow>);
+}
+
+/**
+ * `public.start_game`'s own refusals, as §8's codes: 42501 not the caller's game,
+ * P0002 no such game, 55000 not in `setup` (already started, or ended), P0001 a
+ * board with nothing to seed, 22023 a missing argument.
+ */
+function refuseStart(
+  error: { code?: string; message?: string },
+  startedAt: number,
+  gameId: string,
+): NextResponse {
+  const detail = `pg=${error.code ?? "unknown"}`;
+
+  if (error.code === "42501" || error.code === "P0002") {
+    logRoute("PATCH /api/games/[id]", 404, startedAt, `game=${gameId} ${detail}`);
+    return NextResponse.json(apiError("not_found", GAME_MESSAGES.gameNotFound), {
+      status: 404,
+    });
+  }
+
+  if (error.code === "55000") {
+    logRoute("PATCH /api/games/[id]", 409, startedAt, `game=${gameId} ${detail}`);
+    return NextResponse.json(apiError("conflict", GAME_MESSAGES.alreadyActive), {
+      status: 409,
+    });
+  }
+
+  if (error.code === "P0001" || error.code === "22023") {
+    logRoute("PATCH /api/games/[id]", 422, startedAt, `game=${gameId} ${detail}`);
+    return NextResponse.json(
+      apiError("rule_refused", error.message ?? GAME_MESSAGES.invalidTransition),
+      { status: 422 },
+    );
+  }
+
+  logRoute("PATCH /api/games/[id]", 500, startedAt, `game=${gameId} ${detail}`);
+  return NextResponse.json(unexpectedFailure(), { status: 500 });
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
