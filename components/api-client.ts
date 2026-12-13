@@ -59,7 +59,10 @@ export async function callApi<T>(path: string, init?: Omit<RequestInit, "body"> 
 
   if (!response.ok) {
     const error = (payload as { error?: { code?: string; message?: string } } | null)?.error;
-    throw new ApiError(error?.code ?? `http_${response.status}`, error?.message ?? UNREADABLE);
+    // `unexpected_status` is not a §8 code and is never shown: it is the label
+    // for a response that did not carry the envelope at all, which is the one
+    // case where there is no server message to pass on.
+    throw new ApiError(error?.code ?? "unexpected_status", error?.message ?? UNREADABLE);
   }
 
   if (payload === null) return undefined as T;
