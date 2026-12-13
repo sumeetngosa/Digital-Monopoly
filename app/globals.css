@@ -21,6 +21,20 @@
   --text: #f2f2f7;
   --text-dim: #9a9aa2;
 
+  /* §13's eight player colours (§6.3), chosen per player at setup. Each is
+     4.5:1 or better against --unit-panel, so they pass as text and not only as
+     a mark. The app reads these values rather than repeating them: a hex value
+     anywhere but this file is a review failure, and the setup screen has to
+     send the chosen colour to the API as a hex string. */
+  --player-red: #ec6a52;
+  --player-orange: #e69f00;
+  --player-yellow: #e3d04a;
+  --player-green: #4fb477;
+  --player-teal: #45c4c4;
+  --player-blue: #6e9fe8;
+  --player-violet: #b98ce8;
+  --player-pink: #d98bb8;
+
   /* shadcn/ui's semantic names, pointed at the unit's palette so its primitives
      come out in §13's colours. */
   --background: var(--unit-body);
@@ -103,6 +117,14 @@
   --color-pay-player: var(--pay-player);
   --color-text: var(--text);
   --color-text-dim: var(--text-dim);
+  --color-player-red: var(--player-red);
+  --color-player-orange: var(--player-orange);
+  --color-player-yellow: var(--player-yellow);
+  --color-player-green: var(--player-green);
+  --color-player-teal: var(--player-teal);
+  --color-player-blue: var(--player-blue);
+  --color-player-violet: var(--player-violet);
+  --color-player-pink: var(--player-pink);
 
   /* §13 type: IBM Plex Mono with tabular figures for money, Inter for the rest. */
   --font-sans: var(--font-inter);

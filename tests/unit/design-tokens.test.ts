@@ -2,8 +2,9 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// §13's token table, exactly as written there. If the table gains a token this
-// list is the one place that has to learn about it.
+// §13's tokens, exactly as written there: the twelve in the main table, then the
+// eight player colours of §6.3. If the document gains a token, this list is the
+// one place that has to learn about it.
 const TOKENS = [
   "--unit-body",
   "--unit-panel",
@@ -17,6 +18,14 @@ const TOKENS = [
   "--pay-player",
   "--text",
   "--text-dim",
+  "--player-red",
+  "--player-orange",
+  "--player-yellow",
+  "--player-green",
+  "--player-teal",
+  "--player-blue",
+  "--player-violet",
+  "--player-pink",
 ];
 
 const TOKENS_FILE = join("app", "globals.css");
