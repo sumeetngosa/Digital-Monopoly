@@ -1,0 +1,352 @@
+/**
+ * The ledger's rules (§6.4, §6.5, §7, §9) — the parts that are not the database's.
+ *
+ * Pure, like `lib/games.ts`: the screen applies these rules too, so a button can
+ * be disabled for the same reason the route would refuse it. Nothing here parses
+ * or formats money — `lib/money.ts` is the only file allowed to (§13), and this
+ * one deals in minor units that have already been validated.
+ *
+ * **The direction of a movement is in its two ends, not in the kind** (§7). One
+ * row is one movement: `pay_player` has both ends set, `pay_in` has no payer
+ * because the bank paid, `pay_bank` has no payee because the bank received. §2's
+ * steps 7–9 say so, and the product owner ruled it in Phase 1. Two rows for one
+ * payment is the shape this file exists to prevent.
+ */
+
+import { MONEY_MAX, isRecord } from "@/lib/games";
+import { TXN_KINDS } from "@/lib/types";
+import type {
+  ApiErrorCode,
+  GameStatus,
+  MinorUnits,
+  PlayerRow,
+  TransactionRow,
+  TxnKind,
+} from "@/lib/types";
+
+/** The three flows of §2 steps 7–9, which this route writes. A collect has its own. */
+export const MOVEMENT_KINDS = ["pay_in", "pay_bank", "pay_player"] as const;
+export type MovementKind = (typeof MOVEMENT_KINDS)[number];
+
+export function isMovementKind(value: unknown): value is MovementKind {
+  return typeof value === "string" && (MOVEMENT_KINDS as readonly string[]).includes(value);
+}
+
+/** No key is capped in the schema, so this is a sanity bound and not a rule. */
+export const IDEMPOTENCY_KEY_MAX_LENGTH = 200;
+
+/** §7: a memo is at most 120 characters. */
+export const MEMO_MAX_LENGTH = 120;
+
+export const LEDGER_MESSAGES = {
+  notYourGame: "That game belongs to another banker.",
+  gameNotFound: "That game is not here.",
+  gameNotStarted: "This game has not started yet, so no money can move.",
+  gameEnded: "This game has ended, so nothing on it can change.",
+  kindInvalid: "That is not one of the unit's three buttons.",
+  amountInvalid: "An amount is a positive whole number of pence or cents, up to 1,000,000.00.",
+  amountTooBig: "That is more than the unit can move at once: 1,000,000.00 at most.",
+  keyRequired: "That write needs an idempotency key so a double tap cannot charge twice.",
+  memoTooLong: `A note is at most ${MEMO_MAX_LENGTH} characters.`,
+  payerRequired: "Say which player is paying.",
+  payeeRequired: "Say which player is being paid.",
+  samePlayer: "A player cannot pay themselves.",
+  playerNotAtTable: "That player is not at this table.",
+  playerIsOut: "That player is out of the game.",
+  movementNotAllowed: "That movement does not fit the game as it stands.",
+} as const;
+
+export type MovementCheck =
+  | { allowed: true }
+  | { allowed: false; code: ApiErrorCode; message: string };
+
+const allowed: MovementCheck = { allowed: true };
+
+function refused(code: ApiErrorCode, message: string): MovementCheck {
+  return { allowed: false, code, message };
+}
+
+/**
+ * §9 rule 9: a positive, whole number of minor units, at most 1,000,000.00.
+ *
+ * **Never a balance check.** §2 step 15 is explicit that a payment taking a
+ * player below zero is not blocked by the unit: the screen shows the shortfall
+ * and asks the banker to confirm, and then it goes through and the card carries
+ * the negative flag. Refusing it here would break that flow, which is why this
+ * function looks at the amount and nothing else.
+ */
+export type AmountCheck =
+  | { allowed: true; amount: MinorUnits }
+  | { allowed: false; code: ApiErrorCode; message: string };
+
+export function checkAmount(amount: unknown): AmountCheck {
+  if (typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0) {
+    return { allowed: false, code: "validation", message: LEDGER_MESSAGES.amountInvalid };
+  }
+
+  if (amount > MONEY_MAX) {
+    return { allowed: false, code: "validation", message: LEDGER_MESSAGES.amountTooBig };
+  }
+
+  // The checked value is handed back rather than left for the caller to narrow
+  // again: one place decides what an amount is, and the route uses its answer.
+  return { allowed: true, amount };
+}
+
+/** The two ends of a movement, as they arrive from the client. */
+export type MovementEnds = {
+  fromPlayerId?: string | null;
+  toPlayerId?: string | null;
+};
+
+/**
+ * The game's own precondition for any movement (§6.2, §9 rule 21): it has to be
+ * `active`. A game still in `setup` has no table to play at, and an ended one is
+ * frozen.
+ *
+ * Separate from `checkMovement` because the route asks it as soon as the game is
+ * read — a game that has not started should refuse before anybody's seat is
+ * looked up, and the answer should not depend on which players the body named.
+ */
+export function checkGameStatus(status: GameStatus): MovementCheck {
+  if (status === "ended") {
+    return refused("conflict", LEDGER_MESSAGES.gameEnded);
+  }
+
+  if (status !== "active") {
+    return refused("conflict", LEDGER_MESSAGES.gameNotStarted);
+  }
+
+  return allowed;
+}
+
+/**
+ * Whether a movement fits the game as it stands (§6.4, §9 rules 13 and 21).
+ *
+ * The database enforces all of this too — the RPC re-reads the game's status and
+ * the players' inside its own transaction, and RLS refuses an insert into a game
+ * that is not `active`. This is not a second source of truth: it is the same rule
+ * stated where the screen can read it, and where a refusal can be written for the
+ * person at the table rather than for a log.
+ */
+export function checkMovement(input: {
+  kind: MovementKind;
+  gameStatus: GameStatus;
+  ends: MovementEnds;
+  players: PlayerRow[];
+}): MovementCheck {
+  const { kind, gameStatus, ends, players } = input;
+
+  const status = checkGameStatus(gameStatus);
+
+  if (!status.allowed) {
+    return status;
+  }
+
+  const from = players.find((player) => player.id === ends.fromPlayerId) ?? null;
+  const to = players.find((player) => player.id === ends.toPlayerId) ?? null;
+
+  // Which end is required is the kind's whole meaning (§7):
+  // pay_in  — the bank paid, so only a payee.
+  // pay_bank — the bank received, so only a payer.
+  // pay_player — both, and they are not the same person.
+  if (kind === "pay_in") {
+    if (!to) {
+      return refused("rule_refused", LEDGER_MESSAGES.payeeRequired);
+    }
+  } else if (kind === "pay_bank") {
+    if (!from) {
+      return refused("rule_refused", LEDGER_MESSAGES.payerRequired);
+    }
+  } else {
+    if (!from) {
+      return refused("rule_refused", LEDGER_MESSAGES.payerRequired);
+    }
+    if (!to) {
+      return refused("rule_refused", LEDGER_MESSAGES.payeeRequired);
+    }
+    if (from.id === to.id) {
+      return refused("rule_refused", LEDGER_MESSAGES.samePlayer);
+    }
+  }
+
+  // §6.9: a bankrupt player is out, and cannot transact again — on either end,
+  // because being paid is transacting too.
+  for (const end of [from, to]) {
+    if (end && end.status !== "active") {
+      return refused("rule_refused", LEDGER_MESSAGES.playerIsOut);
+    }
+  }
+
+  return allowed;
+}
+
+/** The row a movement writes, with the ends the kind implies. */
+export function movementRow(input: {
+  kind: MovementKind;
+  gameId: string;
+  ends: MovementEnds;
+  amount: MinorUnits;
+  memo: string | null;
+  idempotencyKey: string;
+  createdBy: string;
+}): {
+  game_id: string;
+  kind: TxnKind;
+  from_player_id: string | null;
+  to_player_id: string | null;
+  amount: MinorUnits;
+  memo: string | null;
+  idempotency_key: string;
+  created_by: string;
+} {
+  const { kind, gameId, ends, amount, memo, idempotencyKey, createdBy } = input;
+
+  return {
+    game_id: gameId,
+    kind,
+    // The bank is the absent end, and which side it is on is the kind (§7).
+    from_player_id: kind === "pay_in" ? null : (ends.fromPlayerId ?? null),
+    to_player_id: kind === "pay_bank" ? null : (ends.toPlayerId ?? null),
+    amount,
+    memo,
+    idempotency_key: idempotencyKey,
+    created_by: createdBy,
+  };
+}
+
+/** One end of a ledger line, as the history screen reads it (§6.5). */
+export type LedgerParty = { playerId: string; name: string } | { bank: true };
+
+/** A line of history: what happened, and to whom (§6.5). */
+export type LedgerLine = {
+  id: string;
+  at: string;
+  kind: TxnKind;
+  /** Who paid. The bank when nobody did. */
+  from: LedgerParty;
+  /** Who received. The bank when nobody did. */
+  to: LedgerParty;
+  amount: MinorUnits;
+  memo: string | null;
+  batchId: string | null;
+  /** Set when this row is itself a correction (§6.6). */
+  reversesTransactionId: string | null;
+  /** Set when another row corrects this one; the screen strikes it through. */
+  reversedByTransactionId: string | null;
+  /** The balance the viewed player was left with after this line, when asked for. */
+  runningBalance: MinorUnits | null;
+};
+
+/**
+ * The history the screen reads (§6.5): every movement, who paid, who received,
+ * how much, and — when a player is being viewed — the balance that line left
+ * them with.
+ *
+ * `rows` are expected newest-first, which is how the route reads them; the
+ * running balance is therefore walked oldest-first and attached back, so the
+ * arithmetic follows the ledger's own order rather than the screen's.
+ */
+export function ledgerLines(
+  rows: TransactionRow[],
+  players: PlayerRow[],
+  options: { forPlayerId?: string; openingBalance?: MinorUnits } = {},
+): LedgerLine[] {
+  const byId = new Map(players.map((player) => [player.id, player]));
+
+  const party = (playerId: string | null): LedgerParty => {
+    const player = playerId ? byId.get(playerId) : undefined;
+
+    return player ? { playerId: player.id, name: player.name } : { bank: true };
+  };
+
+  const reversedBy = new Map<string, string>();
+
+  for (const row of rows) {
+    if (row.reverses_transaction_id) {
+      reversedBy.set(row.reverses_transaction_id, row.id);
+    }
+  }
+
+  const oldestFirst = [...rows].sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+  const running = new Map<string, MinorUnits>();
+  let balance = options.openingBalance ?? 0;
+  const viewed = options.forPlayerId ?? null;
+
+  for (const row of oldestFirst) {
+    if (viewed) {
+      if (row.to_player_id === viewed) balance += row.amount;
+      if (row.from_player_id === viewed) balance -= row.amount;
+    }
+
+    running.set(row.id, balance);
+  }
+
+  return rows.map((row) => ({
+    id: row.id,
+    at: row.created_at,
+    kind: row.kind,
+    from: party(row.from_player_id),
+    to: party(row.to_player_id),
+    amount: row.amount,
+    memo: row.memo,
+    batchId: row.batch_id,
+    reversesTransactionId: row.reverses_transaction_id,
+    reversedByTransactionId: reversedBy.get(row.id) ?? null,
+    runningBalance: viewed ? (running.get(row.id) ?? null) : null,
+  }));
+}
+
+/**
+ * A ledger row, checked field by field rather than asserted.
+ *
+ * The rows this route returns come out of a `jsonb` function, so they are
+ * `unknown` until somebody looks. A cast here would be the project's rule about
+ * contracts undone at the one boundary where the data is least trustworthy.
+ */
+function isTransactionRow(value: unknown): value is TransactionRow {
+  if (!isRecord(value)) return false;
+
+  const ends = ["holding_id", "batch_id", "memo", "reverses_transaction_id"];
+  const strings = ["id", "game_id", "created_at", "idempotency_key", "created_by"];
+
+  if (!strings.every((field) => typeof value[field] === "string")) return false;
+  if (!ends.every((field) => value[field] === null || typeof value[field] === "string")) {
+    return false;
+  }
+
+  const parties = ["from_player_id", "to_player_id"];
+  if (!parties.every((field) => value[field] === null || typeof value[field] === "string")) {
+    return false;
+  }
+
+  return (
+    typeof value.amount === "number" &&
+    typeof value.kind === "string" &&
+    (TXN_KINDS as readonly string[]).includes(value.kind)
+  );
+}
+
+/**
+ * The rows the RPC wrote, checked rather than trusted.
+ *
+ * `public.pay_player` returns `jsonb` and a jsonb function can answer with
+ * anything at all, so this is the boundary where that stops being somebody
+ * else's problem: a shape that does not match is a refusal to answer, not
+ * something to paper over with a cast.
+ *
+ * The balances it also returns are deliberately not read here. The route answers
+ * with the balances from `player_balances` — the view is the single source for a
+ * balance (§9 rule 5), and reading it in one place means the RPC's copy and the
+ * route's answer can never disagree.
+ */
+export function readTransactionResult(value: unknown): TransactionRow[] | null {
+  if (!isRecord(value)) return null;
+
+  const { transactions } = value;
+
+  if (!Array.isArray(transactions) || !transactions.every(isTransactionRow)) return null;
+
+  return transactions;
+}
