@@ -594,7 +594,7 @@ things, on every screen.
 | `--unit-edge` | `#3A3A3F` | Borders, the card slot's mouth |
 | `--lcd-bg` | `#0B2E13` | The display panel behind every balance |
 | `--lcd-digit` | `#7CFC9B` | Balances, the running total, the amount being keyed |
-| `--lcd-dim` | `#3E7A50` | Labels inside the display |
+| `--lcd-dim` | `#5AB073` | Labels inside the display |
 | `--lcd-alert` | `#FF6B5A` | Negative balances, refused actions, the shortfall |
 | `--pay-in` | `#2E9E5B` | **PAY IN** |
 | `--pay-bank` | `#C0392B` | **PAY BANK** |
