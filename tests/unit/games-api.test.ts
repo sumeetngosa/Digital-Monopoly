@@ -55,7 +55,32 @@ const mocks = vi.hoisted(() => {
     },
   };
 
-  return { calls, results, client, userId: null as string | null };
+  const rpcCalls: { name: string; args: unknown }[] = [];
+  let rpcResult: Queued = { data: null, error: null };
+
+  return {
+    calls,
+    rpcCalls,
+    results,
+    client: {
+      ...client,
+      rpc: (name: string, args: unknown) => {
+        rpcCalls.push({ name, args });
+        return {
+          overrideTypes: () => ({
+            then: (resolve: (value: unknown) => unknown) =>
+              Promise.resolve(rpcResult).then(resolve),
+          }),
+          then: (resolve: (value: unknown) => unknown) =>
+            Promise.resolve(rpcResult).then(resolve),
+        };
+      },
+    },
+    userId: null as string | null,
+    setRpc: (result: Queued) => {
+      rpcResult = result;
+    },
+  };
 });
 
 vi.mock("@clerk/nextjs/server", () => ({
@@ -114,6 +139,8 @@ function queue(table: string, ...results: Queued[]) {
 
 beforeEach(() => {
   mocks.calls.length = 0;
+  mocks.rpcCalls.length = 0;
+  mocks.setRpc({ data: null, error: null });
   mocks.results.clear();
   mocks.userId = USER;
 });
@@ -321,42 +348,40 @@ describe("PATCH /api/games/[id]", () => {
     expect(body.error.message).toContain("ended");
   });
 
-  it("starting seeds one unowned holding per ownable space, then moves the game on", async () => {
+  it("starting goes through the function, which owns the status and the property together", async () => {
+    // P3T-T05: seeding the holdings from here was refused every time, because a
+    // holding may be written only while the game is active (§7) and the game was
+    // still in setup. `public.start_game` does both in one transaction (§9 rule
+    // 11), and the route reads the game back afterwards.
     queue(
       "games",
       { data: [game], error: null },
       { data: [{ ...game, status: "active" }], error: null },
     );
-    queue("board_spaces", {
-      data: [{ id: "us:01" }, { id: "us:05" }, { id: "us:12" }],
-      error: null,
-    });
-    queue("holdings", { data: null, error: null });
+
+    const response = await patchGame(json({ status: "active" }), context(GAME_ID));
+    const payload = (await response.json()) as { data: { status: string } };
+
+    expect(response.status).toBe(200);
+    expect(payload.data.status).toBe("active");
+
+    expect(mocks.rpcCalls).toHaveLength(1);
+    expect(mocks.rpcCalls[0]).toEqual({ name: "start_game", args: { p_game_id: GAME_ID } });
+
+    // Not one holding written from here, and no board read: the function's job.
+    expect(mocks.calls.some((call) => call.table === "holdings")).toBe(false);
+    expect(mocks.calls.some((call) => call.table === "board_spaces")).toBe(false);
+  });
+
+  it("a start the function refuses is answered as a conflict, not a 500", async () => {
+    queue("games", { data: [game], error: null });
+    mocks.setRpc({ data: null, error: { code: "55000", message: "the game is not in setup" } });
 
     const response = await patchGame(json({ status: "active" }), context(GAME_ID));
 
-    expect(response.status).toBe(200);
-
-    const seed = mocks.calls.find(
-      (call) => call.table === "holdings" && call.method === "upsert",
-    );
-    const rows = seed?.args[0] as Record<string, unknown>[];
-
-    expect(rows).toHaveLength(3);
-    for (const row of rows) {
-      expect(row).toMatchObject({
-        game_id: GAME_ID,
-        owner_player_id: null,
-        houses: 0,
-        mortgaged: false,
-      });
-    }
-
-    // Only the ownable kinds are asked for, and only this game's board.
-    expect(mocks.calls).toContainEqual({
-      table: "board_spaces",
-      method: "in",
-      args: ["kind", ["street", "railroad", "utility"]],
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: "conflict" },
     });
   });
 });
