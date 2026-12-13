@@ -54,6 +54,10 @@ export const LEDGER_MESSAGES = {
   playerNotAtTable: "That player is not at this table.",
   playerIsOut: "That player is out of the game.",
   movementNotAllowed: "That movement does not fit the game as it stands.",
+  payersRequired: "A collect needs at least one player paying.",
+  payerInvalid: "Every payer in a collect needs a player and an amount.",
+  payerTwice: "That player is in the collect twice.",
+  collectorIsAPayer: "The player collecting cannot also be paying.",
 } as const;
 
 export type MovementCheck =
@@ -179,6 +183,110 @@ export function checkMovement(input: {
   }
 
   return allowed;
+}
+
+/** A payer in a collect, as it arrives from the client (§8). */
+export type CollectPayer = { playerId: string; amount: MinorUnits };
+
+/**
+ * Whether a collect fits the game as it stands (§2 step 10, §6.4).
+ *
+ * The RPC checks all of this inside its own transaction — the game's lock, its
+ * status, the collector, each payer, a duplicate payer and a payer who is the
+ * collector — and it is the authority. This is the same rule where the screen can
+ * read it, and where a refusal can be written for the person at the table.
+ *
+ * **A collect of one payer is legal** and is not special-cased anywhere: it is a
+ * payment with a batch id (§2 step 10's "the last payer" is also the first).
+ */
+export function checkCollect(input: {
+  gameStatus: GameStatus;
+  collectorPlayerId: string | null;
+  payers: CollectPayer[];
+  players: PlayerRow[];
+}): MovementCheck {
+  const { gameStatus, collectorPlayerId, payers, players } = input;
+
+  const status = checkGameStatus(gameStatus);
+
+  if (!status.allowed) {
+    return status;
+  }
+
+  if (payers.length === 0) {
+    return refused("rule_refused", LEDGER_MESSAGES.payersRequired);
+  }
+
+  const collector = players.find((player) => player.id === collectorPlayerId) ?? null;
+
+  if (!collector) {
+    return refused("rule_refused", LEDGER_MESSAGES.playerNotAtTable);
+  }
+
+  if (collector.status !== "active") {
+    return refused("rule_refused", LEDGER_MESSAGES.playerIsOut);
+  }
+
+  const seen = new Set<string>();
+
+  for (const payer of payers) {
+    const player = players.find((candidate) => candidate.id === payer.playerId) ?? null;
+
+    if (!player) {
+      return refused("rule_refused", LEDGER_MESSAGES.playerNotAtTable);
+    }
+
+    if (player.status !== "active") {
+      return refused("rule_refused", LEDGER_MESSAGES.playerIsOut);
+    }
+
+    if (payer.playerId === collector.id) {
+      return refused("rule_refused", LEDGER_MESSAGES.collectorIsAPayer);
+    }
+
+    if (seen.has(payer.playerId)) {
+      return refused("rule_refused", LEDGER_MESSAGES.payerTwice);
+    }
+
+    seen.add(payer.playerId);
+  }
+
+  return allowed;
+}
+
+/**
+ * The RPC's own refusals, as §8's codes, in one place for the routes that call a
+ * money function. Its SQLSTATEs are the contract the migrations wrote down:
+ * 22023 a bad argument, 42501 not the caller's game, P0002 no such game, 55000
+ * the game is not active, P0001 a rule refused, 23505 a key already used.
+ */
+export function rpcRefusal(
+  error: { code?: string; message?: string },
+  fallbacks: { notFound: string; notActive: string; refused: string },
+): { status: number; code: ApiErrorCode; message: string } {
+  const message = error.message ?? fallbacks.refused;
+
+  if (error.code === "22023") {
+    return { status: 400, code: "validation", message };
+  }
+
+  if (error.code === "42501" || error.code === "P0002") {
+    return { status: 404, code: "not_found", message: fallbacks.notFound };
+  }
+
+  if (error.code === "55000") {
+    return { status: 409, code: "conflict", message: fallbacks.notActive };
+  }
+
+  if (error.code === "23505") {
+    return { status: 409, code: "conflict", message };
+  }
+
+  if (error.code === "P0001") {
+    return { status: 422, code: "rule_refused", message };
+  }
+
+  return { status: 500, code: "server_error", message: fallbacks.refused };
 }
 
 /** The row a movement writes, with the ends the kind implies. */
