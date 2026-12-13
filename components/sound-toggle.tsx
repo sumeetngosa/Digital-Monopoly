@@ -1,9 +1,10 @@
 "use client";
 
 import { Volume2, VolumeX } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import {
+  installSoundUnlock,
   isSoundEnabled,
   isSoundEnabledOnServer,
   setSoundEnabled,
@@ -25,6 +26,13 @@ import {
  * `aria-pressed` carries it to a screen reader.
  */
 export function SoundToggle() {
+  // The toggle is on every signed-in screen, so it is where the unit's voice is
+  // opened: the first real gesture anywhere in the app creates the audio
+  // context, and until then nothing can make a sound (§6.10).
+  useEffect(() => {
+    installSoundUnlock();
+  }, []);
+
   const enabled = useSyncExternalStore(
     subscribeToSound,
     isSoundEnabled,
