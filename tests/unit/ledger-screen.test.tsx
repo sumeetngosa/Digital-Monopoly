@@ -340,6 +340,11 @@ function stubLedger(options: StubOptions = {}) {
               entry.houses -= 1;
               amount = (space.house_cost ?? 0) / 2;
               break;
+            case "sell_hotel":
+              // §8: a hotel sells back as four houses.
+              entry.houses = 4;
+              amount = (space.house_cost ?? 0) / 2;
+              break;
             case "mortgage":
               entry.mortgaged = true;
               amount = space.mortgage_value ?? 0;
@@ -699,11 +704,12 @@ describe("the disabled reasons (§2 steps 13–14, §6.7)", () => {
 
   async function open(spaceId: string, options: StubOptions = {}) {
     search.value = `space=${spaceId}`;
-    stubLedger(options);
+    const calls = stubLedger(options);
     render(<LedgerPage />);
     // Every priced space renders the five actions; waiting for one proves the
     // detail is on screen.
     await screen.findByRole("button", { name: "Build house" });
+    return calls;
   }
 
   it("says nothing is owned when nobody has the space", async () => {
@@ -818,14 +824,30 @@ describe("the disabled reasons (§2 steps 13–14, §6.7)", () => {
     expect(screen.getByText("There is no house to sell.")).toBeDefined();
   });
 
-  it("refuses to sell a hotel one house at a time", async () => {
-    await open("us:06", { owners: LIGHT_BLUE, houses: { "us:06": 5 } });
+  it("sells a hotel back as four houses, for half the house cost", async () => {
+    const calls = await open("us:06", {
+      owners: LIGHT_BLUE,
+      houses: { "us:06": 5 },
+    });
 
-    expect(screen.getByRole("button", { name: "Sell house" })).toHaveProperty(
+    // The control follows the space: a hotel is not sold one house at a time.
+    expect(screen.queryByRole("button", { name: "Sell house" })).toBeNull();
+    expect(screen.getByText("Returns X25.00.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Sell hotel" }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].url).toBe("/api/holdings/holding-us:06");
+    expect(calls[0].body).toEqual({ action: "sell_hotel", version: 1 });
+    expect(
+      await screen.findByText("Alice sold the hotel on Oriental Avenue for X25.00."),
+    ).toBeDefined();
+
+    // The re-read answers with four houses, so the row is Sell house again.
+    expect(await screen.findByRole("button", { name: "Sell house" })).toHaveProperty(
       "disabled",
-      true,
+      false,
     );
-    expect(screen.getByText("A hotel cannot be sold as a house.")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Sell hotel" })).toBeNull();
   });
 
   it("refuses a mortgage while houses stand on the space", async () => {

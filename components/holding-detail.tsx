@@ -22,14 +22,24 @@ import type {
   PlayerCard,
 } from "@/lib/types";
 
-/** §2 steps 13–14's five actions, in the order the panel offers them. */
-const ACTIONS: { action: HoldingAction; label: string }[] = [
-  { action: "build_house", label: "Build house" },
-  { action: "build_hotel", label: "Build hotel" },
-  { action: "sell_house", label: "Sell house" },
-  { action: "mortgage", label: "Mortgage" },
-  { action: "redeem", label: "Redeem" },
-];
+/**
+ * §2 steps 13–14's five actions, in the order the panel offers them.
+ *
+ * The sell control follows the space: a street with houses sells one house, a
+ * hotel sells the whole hotel back as four houses (§6.7, §8 `sell_hotel`). With
+ * no houses it is disabled and says so.
+ */
+function actionsFor(houses: number): { action: HoldingAction; label: string }[] {
+  return [
+    { action: "build_house", label: "Build house" },
+    { action: "build_hotel", label: "Build hotel" },
+    houses === 5
+      ? { action: "sell_hotel", label: "Sell hotel" }
+      : { action: "sell_house", label: "Sell house" },
+    { action: "mortgage", label: "Mortgage" },
+    { action: "redeem", label: "Redeem" },
+  ];
+}
 
 /** One request at a time, whether it is §2 step 11's buy or steps 13–14. */
 type Busy = "buy" | HoldingAction | null;
@@ -72,6 +82,10 @@ type HoldingDetailProps = {
  * passed straight back. That is what makes §9 rule 10's stale-version refusal
  * possible, and the screen treats a 409 as "someone changed this space", not as
  * something to retry with the same number.
+ *
+ * The sell control follows the space: houses 1–4 sell a house, a hotel sells the
+ * hotel back as four houses, and no houses means there is nothing to sell. Both
+ * return half the house cost (`sellHouseBack`).
  *
  * Buying asks **which player** before anything is sent, because the button and
  * the money are one action. Every disabled action says why in words, beside it,
@@ -216,7 +230,7 @@ export function HoldingDetail({
           </div>
 
           <div className="flex flex-col gap-2">
-            {ACTIONS.map(({ action, label }) => {
+            {actionsFor(houses).map(({ action, label }) => {
               const reason = actionReason(action, rules);
               return (
                 <div key={action} className="flex flex-wrap items-center gap-3">
@@ -287,10 +301,15 @@ function actionReason(action: HoldingAction, context: RuleContext): string | nul
     return check.allowed ? null : check.message;
   }
 
-  if (action === "sell_house") {
+  if (action === "sell_house" || action === "sell_hotel") {
     if (!isStreet(space)) return BOARD_MESSAGES.notStreet;
     if (holding.houses === 0) return "There is no house to sell.";
-    if (holding.houses === 5) return "A hotel cannot be sold as a house.";
+    // The label follows the state, so these guards are belt and braces: a
+    // hotel sells as a hotel, and a house sells as a house.
+    if (action === "sell_house" && holding.houses === 5) {
+      return "A hotel cannot be sold as a house.";
+    }
+    if (action === "sell_hotel" && holding.houses !== 5) return "There is no hotel to sell.";
     if (sellHouseBack(space) === null) return "Half the house cost is not a whole amount.";
     return null;
   }
@@ -312,13 +331,13 @@ function actionAmount(action: HoldingAction, space: BoardSpaceRow): number | nul
     case "build_hotel":
       return houseCost(space);
     case "sell_house":
+    case "sell_hotel":
       return sellHouseBack(space);
     case "mortgage":
       return mortgageValue(space);
     case "redeem":
       return redeemCost(space);
     default:
-      // `sell_hotel` is a §8 action but not one this panel offers (§2 step 13).
       return null;
   }
 }
@@ -333,6 +352,10 @@ function actionAmountLine(
   if (amount === null) return "";
 
   const verb =
-    action === "sell_house" ? "Returns" : action === "mortgage" ? "Pays" : "Costs";
+    action === "sell_house" || action === "sell_hotel"
+      ? "Returns"
+      : action === "mortgage"
+        ? "Pays"
+        : "Costs";
   return `${verb} ${formatMoney(amount, currencySymbol)}.`;
 }
