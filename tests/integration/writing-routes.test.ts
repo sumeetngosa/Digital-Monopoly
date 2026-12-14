@@ -43,6 +43,7 @@ import { PATCH as patchGame } from "@/app/api/games/[id]/route";
 import { POST as addPlayer } from "@/app/api/games/[id]/players/route";
 import { POST as writeMovement } from "@/app/api/games/[id]/transactions/route";
 import { POST as collect } from "@/app/api/games/[id]/collect/route";
+import { POST as buyHolding } from "@/app/api/games/[id]/holdings/[holdingId]/route";
 
 const URL_BASE = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -105,6 +106,11 @@ function context(id: string) {
   return { params: Promise.resolve({ id }) };
 }
 
+/** The buy route's context: the game and the holding are both in the path. */
+function holdingContext(id: string, holdingId: string) {
+  return { params: Promise.resolve({ id, holdingId }) };
+}
+
 /** Every holding of a game, straight from the table. */
 async function holdingsOf(gameId: string) {
   const { data } = await inspector
@@ -113,6 +119,26 @@ async function holdingsOf(gameId: string) {
     .eq("game_id", gameId);
 
   return data ?? [];
+}
+
+/** One holding by the space it is for: the buy test's target. */
+async function holdingOf(gameId: string, spaceId: string) {
+  const { data } = await inspector
+    .from("holdings")
+    .select("id, game_id, space_id, owner_player_id, houses, mortgaged, version")
+    .eq("game_id", gameId)
+    .eq("space_id", spaceId)
+    .single();
+
+  return data as {
+    id: string;
+    game_id: string;
+    space_id: string;
+    owner_player_id: string | null;
+    houses: number;
+    mortgaged: boolean;
+    version: number;
+  } | null;
 }
 
 async function ledgerOf(gameId: string) {
@@ -463,6 +489,125 @@ describe("a collect is one batch in the database", () => {
   });
 });
 
+describe("buying a space debits the printed price and assigns it", () => {
+  // GAME_B starts empty of property; starting it through the route is the real
+  // §2 step 5, so the holdings the buy needs are the ones the app creates.
+  beforeAll(async () => {
+    signInAs("user_b");
+
+    if ((await statusOf(GAME_B)) === "setup") {
+      const started = await patchGame(json({ status: "active" }), context(GAME_B));
+      expect(started.status).toBe(200);
+    }
+  });
+
+  it("debits the seeded price, assigns the space and bumps its version", async () => {
+    signInAs("user_b");
+
+    // Old Kent Road, £60 on the UK board (§6.7).
+    const holding = await holdingOf(GAME_B, "uk:01");
+    expect(holding).not.toBeNull();
+    if (!holding) throw new Error("the started game has no uk:01 holding");
+
+    const before = await balanceOf(CAROL);
+
+    const response = await buyHolding(
+      json({ action: "buy", playerId: CAROL }),
+      holdingContext(GAME_B, holding.id),
+    );
+    const payload = (await response.json()) as {
+      data: {
+        holding: { owner_player_id: string; version: number };
+        transaction: {
+          kind: string;
+          amount: number;
+          from_player_id: string;
+          to_player_id: string | null;
+          holding_id: string;
+        };
+      };
+    };
+
+    expect(response.status).toBe(201);
+    expect(payload.data.holding).toMatchObject({
+      owner_player_id: CAROL,
+      version: 2,
+    });
+    // The buyer paid the bank the board's price: the direction is in the ends
+    // (§7), and the amount is the seeded 6,000 minor units, not anything typed.
+    expect(payload.data.transaction).toMatchObject({
+      kind: "buy_property",
+      amount: 6000,
+      from_player_id: CAROL,
+      to_player_id: null,
+      holding_id: holding.id,
+    });
+
+    // Read back from the tables rather than trusting the answer.
+    expect(await holdingOf(GAME_B, "uk:01")).toMatchObject({
+      owner_player_id: CAROL,
+      version: 2,
+    });
+    expect((await balanceOf(CAROL))?.balance).toBe((before?.balance ?? 0) - 6000);
+
+    const rows = (await ledgerOf(GAME_B)).filter((row) => row.holding_id === holding.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "buy_property",
+      amount: 6000,
+      from_player_id: CAROL,
+      to_player_id: null,
+    });
+  });
+
+  it("refuses a second buy with 409, and writes nothing again", async () => {
+    signInAs("user_b");
+
+    const holding = await holdingOf(GAME_B, "uk:01");
+    if (!holding) throw new Error("the bought holding is missing");
+
+    const before = await ledgerOf(GAME_B);
+    const balanceBefore = await balanceOf(CAROL);
+
+    const response = await buyHolding(
+      json({ action: "buy", playerId: CAROL }),
+      holdingContext(GAME_B, holding.id),
+    );
+
+    expect(response.status).toBe(409);
+    expect(await ledgerOf(GAME_B)).toHaveLength(before.length);
+    expect((await balanceOf(CAROL))?.balance).toBe(balanceBefore?.balance);
+  });
+
+  it("refuses a caller who is not the host, and a game that has ended", async () => {
+    const target = await holdingOf(GAME_B, "uk:03");
+    if (!target) throw new Error("the started game has no uk:03 holding");
+
+    signInAs("user_a");
+    const foreign = await buyHolding(
+      json({ action: "buy", playerId: CAROL }),
+      holdingContext(GAME_B, target.id),
+    );
+    expect(foreign.status).toBe(404);
+
+    signInAs("user_b");
+    const ended = await patchGame(
+      json({ status: "ended", winnerPlayerId: CAROL }),
+      context(GAME_B),
+    );
+    expect(ended.status).toBe(200);
+
+    const afterEnd = await buyHolding(
+      json({ action: "buy", playerId: CAROL }),
+      holdingContext(GAME_B, target.id),
+    );
+    expect(afterEnd.status).toBe(409);
+
+    // Neither refusal moved the space or the ledger.
+    expect((await holdingOf(GAME_B, "uk:03"))?.owner_player_id).toBeNull();
+  });
+});
+
 describe("signed out", () => {
   it("refuses every writing route before it touches the database", async () => {
     signOut();
@@ -480,6 +625,10 @@ describe("signed out", () => {
       collect(
         json({ collectorPlayerId: ALICE, payers: [{ playerId: BOB, amount: 100 }], idempotencyKey: "nope" }),
         context(GAME_LIVE),
+      ),
+      buyHolding(
+        json({ action: "buy", playerId: ALICE }),
+        holdingContext(GAME_LIVE, "dddddddd-0000-0000-0000-000000000001"),
       ),
     ]);
 
