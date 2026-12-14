@@ -169,14 +169,21 @@ describe("the table", () => {
     expect(screen.getByText("X400.00")).toBeDefined();
   });
 
-  it("offers Bank and History disabled, and says why", async () => {
+  it("links Bank to the banking unit and leaves only History disabled", async () => {
     stubGame();
     render(<TablePage />);
 
     await screen.findAllByText("Alice");
-    expect(screen.getByRole("button", { name: "Bank" })).toHaveProperty("disabled", true);
+    // §2 step 6: Bank opens the keypad — a link, not the Phase 2 placeholder.
+    const bank = screen.getByRole("link", { name: "Bank" });
+    expect(bank.getAttribute("href")).toBe("/games/game-1/bank");
+    expect(screen.queryByRole("button", { name: "Bank" })).toBeNull();
+    // History belongs to Phase 5, and the reason names only that.
     expect(screen.getByRole("button", { name: "History" })).toHaveProperty("disabled", true);
-    expect(screen.getByRole("status").textContent).toContain("next phase");
+    const status = screen.getByRole("status").textContent ?? "";
+    expect(status).toContain("History");
+    expect(status).not.toContain("Bank");
+    expect(status).not.toContain("next phase");
   });
 
   it("sends a game that has not started to Setup, and reads no board for it", async () => {
