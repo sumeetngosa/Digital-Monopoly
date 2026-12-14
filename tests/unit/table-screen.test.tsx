@@ -169,6 +169,15 @@ describe("the table", () => {
     expect(screen.getByText("X400.00")).toBeDefined();
   });
 
+  it("sends each space to the ledger screen with that space open", async () => {
+    stubGame();
+    render(<TablePage />);
+
+    // §2 step 6 and §6.7: tapping a space is the way into its detail.
+    const row = await screen.findByRole("link", { name: /Mediterranean Avenue/ });
+    expect(row.getAttribute("href")).toBe("/games/game-1/ledger?space=us:1");
+  });
+
   it("links Bank to the banking unit and leaves only History disabled", async () => {
     stubGame();
     render(<TablePage />);

@@ -160,6 +160,7 @@ export default function TablePage() {
       </div>
 
       <PropertyLedger
+        gameId={detail.game.id}
         spaces={spaces}
         holdings={detail.holdings}
         playerNames={playerNames}
