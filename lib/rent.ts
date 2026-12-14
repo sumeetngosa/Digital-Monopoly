@@ -107,9 +107,9 @@ function refused(message: string, code: ApiErrorCode = "rule_refused"): RentComp
 /**
  * Works out the rent for one space (§6.8).
  *
- * - A street pays its printed table; a complete, unmortgaged colour group
- *   doubles it. §6.8 states the doubling without limiting it to unimproved
- *   lots, and the document is the contract, so it applies at every house level.
+ * - A street pays its printed table; an unimproved lot (no houses) is doubled
+ *   when the owner holds every space in a complete, unmortgaged colour group.
+ *   With houses or a hotel, the printed table stands.
  * - A railroad pays by how many of the four the owner holds.
  * - A utility asks for the dice total and pays 4×, or 10× for both.
  * - A mortgaged space charges nothing.
@@ -152,7 +152,8 @@ export function computeRent(input: RentInput): RentComputation {
       return refused(RENT_MESSAGES.streetMissing, "server_error");
     }
 
-    const doubled = standing.complete && !standing.anyMortgaged;
+    const doubled =
+      holding.houses === 0 && standing.complete && !standing.anyMortgaged;
 
     return {
       allowed: true,

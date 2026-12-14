@@ -273,13 +273,34 @@ describe("the printed rent table for every street of both sets (§6.8)", () => {
   }
 });
 
-describe("a colour-group monopoly doubles the rent (§6.8)", () => {
+describe("a colour-group monopoly doubles the rent on unimproved lots (§6.8)", () => {
   for (const set of SETS) {
     const group = BOARD[set].filter((space) => space.group_name === "Brown");
     const [first, second] = group;
 
-    it(`${set}: doubles every street in a full, unmortgaged group`, () => {
-      for (const level of LEVELS) {
+    it(`${set}: doubles an unimproved lot in a full, unmortgaged group`, () => {
+      const holdings = gameHoldings(
+        set,
+        group.map((space) => ({ space, owner: OWNER, houses: 0 })),
+      );
+
+      for (const space of group) {
+        const result = rentOf(space, holdings);
+
+        expect(result.rent, space.name).toBe((space.rent_base ?? 0) * 2);
+        expect(result.working).toEqual({
+          basis: "street",
+          ownedInGroup: 2,
+          doubled: true,
+          diceTotal: null,
+        });
+      }
+    });
+
+    it(`${set}: houses and a hotel pay the printed table, never doubled`, () => {
+      const built = LEVELS.filter((level) => level.houses > 0);
+
+      for (const level of built) {
         const holdings = gameHoldings(
           set,
           group.map((space) => ({
@@ -293,16 +314,11 @@ describe("a colour-group monopoly doubles the rent (§6.8)", () => {
           const printed = space[level.column];
           const result = rentOf(space, holdings);
 
-          // §6.8 states the doubling without the printed deed's "unimproved
-          // lots" qualifier, so it applies at every house level. If the owner
-          // wants the classic rule instead, this is the test that changes.
-          expect(result.rent, `${space.name} with ${level.houses}`).toBe(
-            (printed ?? 0) * 2,
-          );
+          expect(result.rent, `${space.name} with ${level.houses}`).toBe(printed);
           expect(result.working).toEqual({
             basis: "street",
             ownedInGroup: 2,
-            doubled: true,
+            doubled: false,
             diceTotal: null,
           });
         }
