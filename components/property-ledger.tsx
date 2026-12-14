@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { BoardSpaceRow, HoldingWithSpace } from "@/lib/types";
 import { formatMoney } from "@/lib/money";
 import { groupColourClass } from "@/components/group-colour";
@@ -5,6 +6,8 @@ import { Panel } from "@/components/ui/panel";
 import { cn } from "@/lib/utils";
 
 type PropertyLedgerProps = {
+  /** The game the ledger belongs to: every space links to its screen on this game (§2 step 6). */
+  gameId: string;
   /** All 40 spaces of this game's set, in board order. */
   spaces: BoardSpaceRow[];
   /** One row per ownable space (§7), joined to its space. */
@@ -28,6 +31,7 @@ type PropertyLedgerProps = {
  * else formats money, and this component computes no amount of its own.
  */
 export function PropertyLedger({
+  gameId,
   spaces,
   holdings,
   playerNames,
@@ -64,6 +68,7 @@ export function PropertyLedger({
             {group.spaces.map((space) => (
               <SpaceRow
                 key={space.id}
+                gameId={gameId}
                 space={space}
                 holding={bySpaceId.get(space.id)}
                 playerNames={playerNames}
@@ -85,6 +90,7 @@ export function PropertyLedger({
             {ungrouped.map((space) => (
               <SpaceRow
                 key={space.id}
+                gameId={gameId}
                 space={space}
                 holding={bySpaceId.get(space.id)}
                 playerNames={playerNames}
@@ -113,16 +119,23 @@ function Edge({ className }: { className: string | null }) {
 }
 
 /**
- * One space. A mortgaged space says "Mortgaged" and a house count says how many,
- * because §13 forbids carrying either meaning in colour alone.
+ * One space, and the way into its detail: the row is a link to the ledger
+ * screen with that space named in the query (§2 step 6, §6.7). The table's own
+ * copy of the ledger is read-only in every other respect — this link navigates,
+ * it moves no money.
+ *
+ * A mortgaged space says "Mortgaged" and a house count says how many, because
+ * §13 forbids carrying either meaning in colour alone.
  */
 function SpaceRow({
+  gameId,
   space,
   holding,
   playerNames,
   currencySymbol,
   edge,
 }: {
+  gameId: string;
   space: BoardSpaceRow;
   holding?: HoldingWithSpace;
   playerNames: Record<string, string>;
@@ -134,26 +147,33 @@ function SpaceRow({
   const houses = holding?.houses ?? 0;
 
   return (
-    <li className="flex flex-wrap items-center justify-between gap-2 py-2">
-      <div className="flex min-w-0 items-center gap-2">
-        <Edge className={edge} />
-        <span className="truncate font-sans text-sm text-text">{space.name}</span>
-        {space.price !== null ? (
-          <span className="shrink-0 font-mono text-xs tabular-nums text-text-dim">
-            {formatMoney(space.price, currencySymbol)}
+    <li>
+      <Link
+        href={`/games/${gameId}/ledger?space=${space.id}`}
+        className="group flex min-h-11 flex-wrap items-center justify-between gap-2 rounded-key py-2 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lcd-digit"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <Edge className={edge} />
+          <span className="truncate font-sans text-sm text-text group-hover:underline">
+            {space.name}
           </span>
-        ) : null}
-      </div>
+          {space.price !== null ? (
+            <span className="shrink-0 font-mono text-xs tabular-nums text-text-dim">
+              {formatMoney(space.price, currencySymbol)}
+            </span>
+          ) : null}
+        </div>
 
-      <div className="flex shrink-0 items-center gap-3 text-xs">
-        <span className={cn("text-text-dim", ownerId !== null && "text-text")}>{owner}</span>
-        {houses > 0 ? (
-          <span className="text-text-dim">
-            {houses === 5 ? "Hotel" : houses === 1 ? "1 house" : `${houses} houses`}
-          </span>
-        ) : null}
-        {holding?.mortgaged ? <span className="text-lcd-alert">Mortgaged</span> : null}
-      </div>
+        <div className="flex shrink-0 items-center gap-3 text-xs">
+          <span className={cn("text-text-dim", ownerId !== null && "text-text")}>{owner}</span>
+          {houses > 0 ? (
+            <span className="text-text-dim">
+              {houses === 5 ? "Hotel" : houses === 1 ? "1 house" : `${houses} houses`}
+            </span>
+          ) : null}
+          {holding?.mortgaged ? <span className="text-lcd-alert">Mortgaged</span> : null}
+        </div>
+      </Link>
     </li>
   );
 }
