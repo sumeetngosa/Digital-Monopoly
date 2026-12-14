@@ -143,18 +143,19 @@ export default function TablePage() {
       />
 
       {/*
-        Both are placeholders this phase, and both say so rather than sitting
-        there dead: the keypad is Phase 3 and the history screen is Phase 5.
+        §2 step 6: Bank opens the keypad, which is the banking unit built in
+        Phase 3 — the button is a link, not a placeholder. History still waits
+        for the ledger screen in Phase 5, and says only that.
       */}
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" variant="pay-bank" disabled>
-          Bank
+        <Button asChild variant="pay-bank">
+          <Link href={`/games/${detail.game.id}/bank`}>Bank</Link>
         </Button>
         <Button type="button" variant="default" disabled>
           History
         </Button>
         <span role="status" className="text-xs text-text-dim">
-          Bank opens the keypad in the next phase; History arrives with the ledger screen after it.
+          History opens the ledger screen in Phase 5.
         </span>
       </div>
 
