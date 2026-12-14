@@ -2,6 +2,15 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import {
+  BOARD_MESSAGES,
+  checkBuild,
+  houseCost,
+  isStreet,
+  mortgageValue,
+  redeemCost,
+  sellHouseBack,
+} from "@/lib/board";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
 import { formatMoney } from "@/lib/money";
@@ -66,13 +75,16 @@ type HoldingDetailProps = {
  *
  * Buying asks **which player** before anything is sent, because the button and
  * the money are one action. Every disabled action says why in words, beside it,
- * because §13 forbids carrying the reason in colour alone. The banker can press
- * once: `busy` comes from the screen, which holds the request in flight, and
- * every control here is disabled while it is not null.
+ * because §13 forbids carrying the reason in colour alone. **The build rules are
+ * `lib/board.ts`'s**: `checkBuild` decides, and its message is the sentence the
+ * banker reads — this component does not re-decide a rule the route applies.
+ * The banker can press once: `busy` comes from the screen, which holds the
+ * request in flight, and every control here is disabled while it is not null.
  */
 export function HoldingDetail({
   space,
   holding,
+  holdings,
   players,
   gameStatus,
   currencySymbol,
@@ -93,6 +105,7 @@ export function HoldingDetail({
   const ownerLabel = ownerId === null ? "Unowned" : (ownerName ?? "Owned");
   const houses = holding?.houses ?? 0;
 
+  const rules: RuleContext = { space, holding, holdings, gameStatus };
   const blocked = buyBlockedBecause();
 
   // The picker is only meaningful while the space is still buyable and no
@@ -203,20 +216,23 @@ export function HoldingDetail({
           </div>
 
           <div className="flex flex-col gap-2">
-            {ACTIONS.map(({ action, label }) => (
-              <div key={action} className="flex flex-wrap items-center gap-3">
-                <Button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => onAct(action)}
-                >
-                  {busy === action ? "Working…" : label}
-                </Button>
-                <span className="text-xs text-text-dim">
-                  {actionAmountLine(action, space, currencySymbol)}
-                </span>
-              </div>
-            ))}
+            {ACTIONS.map(({ action, label }) => {
+              const reason = actionReason(action, rules);
+              return (
+                <div key={action} className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    disabled={reason !== null || busy !== null}
+                    onClick={() => onAct(action)}
+                  >
+                    {busy === action ? "Working…" : label}
+                  </Button>
+                  <span className="text-xs text-text-dim">
+                    {reason ?? actionAmountLine(action, space, currencySymbol)}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -234,21 +250,77 @@ function Fact({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** What the action moves, in minor units, from the board row (§7). */
-function actionAmount(action: HoldingAction, space: BoardSpaceRow): number | null {
-  if (action === "build_house" || action === "build_hotel") return space.house_cost;
+// ---------------------------------------------------------------------------
+// §2 steps 13–14's disabled reasons and amounts.
+//
+// The rules are `lib/board.ts`'s, not this component's: `checkBuild` runs §6.7's
+// whole build test and its message is the reason written beside the button. The
+// amounts are the board row's through the same helpers the route uses, so the
+// figure shown and the figure debited cannot drift. Nothing here copies a rule:
+// the route re-checks in the transaction and is the authority (§9).
+// ---------------------------------------------------------------------------
 
-  if (action === "sell_house") {
-    if (space.house_cost === null || space.house_cost % 2 !== 0) return null;
-    return space.house_cost / 2;
+type RuleContext = {
+  space: BoardSpaceRow;
+  holding: HoldingWithSpace | undefined;
+  holdings: HoldingWithSpace[];
+  gameStatus: GameStatus;
+};
+
+/**
+ * Why an action cannot be pressed, or null when it can.
+ *
+ * Builds defer entirely to `lib/board.ts`; the other three are the state of the
+ * holding itself (what is on the space, and whether it is mortgaged), which is
+ * what the route checks before it moves money.
+ */
+function actionReason(action: HoldingAction, context: RuleContext): string | null {
+  const { space, holding, holdings, gameStatus } = context;
+  const ownerId = holding?.owner_player_id ?? null;
+
+  if (gameStatus === "ended") return "This game has ended.";
+  if (gameStatus === "setup") return "This game has not started yet.";
+  if (holding === undefined || ownerId === null) return "This space is not owned.";
+
+  if (action === "build_house" || action === "build_hotel") {
+    const check = checkBuild(action, { space, holdings, playerId: ownerId });
+    return check.allowed ? null : check.message;
   }
 
-  if (action === "mortgage") return space.mortgage_value;
+  if (action === "sell_house") {
+    if (!isStreet(space)) return BOARD_MESSAGES.notStreet;
+    if (holding.houses === 0) return "There is no house to sell.";
+    if (holding.houses === 5) return "A hotel cannot be sold as a house.";
+    if (sellHouseBack(space) === null) return "Half the house cost is not a whole amount.";
+    return null;
+  }
 
-  // Redeem: the mortgage value plus 10%, rounded up to a whole minor unit
-  // (§6.7), exactly as the route computes it.
-  if (space.mortgage_value === null) return null;
-  return space.mortgage_value + Math.ceil(space.mortgage_value / 10);
+  if (action === "mortgage") {
+    if (holding.houses > 0) return "Sell the houses before mortgaging.";
+    if (holding.mortgaged) return "This space is already mortgaged.";
+    return null;
+  }
+
+  if (!holding.mortgaged) return "This space is not mortgaged.";
+  return null;
+}
+
+/** What the action moves, in minor units, through `lib/board.ts` (§6.7). */
+function actionAmount(action: HoldingAction, space: BoardSpaceRow): number | null {
+  switch (action) {
+    case "build_house":
+    case "build_hotel":
+      return houseCost(space);
+    case "sell_house":
+      return sellHouseBack(space);
+    case "mortgage":
+      return mortgageValue(space);
+    case "redeem":
+      return redeemCost(space);
+    default:
+      // `sell_hotel` is a §8 action but not one this panel offers (§2 step 13).
+      return null;
+  }
 }
 
 /** The amount, said the way the money moves: costs, returns, pays. */

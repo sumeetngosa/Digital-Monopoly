@@ -506,7 +506,8 @@ describe("the ledger screen", () => {
     stubLedger({ status: "ended" });
     render(<LedgerPage />);
 
-    expect(await screen.findByText("This game has ended.")).toBeDefined();
+    // Buy and each of the five changes says the same thing.
+    expect((await screen.findAllByText("This game has ended.")).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Buy for X60.00" })).toHaveProperty(
       "disabled",
       true,
@@ -690,5 +691,177 @@ describe("changes on an owned space (§2 steps 13–14)", () => {
       "You cannot build while a street in the group is mortgaged.",
     );
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("the disabled reasons (§2 steps 13–14, §6.7)", () => {
+  const LIGHT_BLUE = { "us:06": "p1", "us:08": "p1", "us:09": "p1" };
+
+  async function open(spaceId: string, options: StubOptions = {}) {
+    search.value = `space=${spaceId}`;
+    stubLedger(options);
+    render(<LedgerPage />);
+    // Every priced space renders the five actions; waiting for one proves the
+    // detail is on screen.
+    await screen.findByRole("button", { name: "Build house" });
+  }
+
+  it("says nothing is owned when nobody has the space", async () => {
+    await open("us:06");
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    // All five, including mortgage and redeem: the space has no owner.
+    expect(screen.getAllByText("This space is not owned.")).toHaveLength(5);
+  });
+
+  it("refuses a build when the colour group is not complete", async () => {
+    await open("us:06", { owners: { "us:06": "p1" } });
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getAllByText("You need every street in the colour group before building."),
+    ).toHaveLength(2);
+  });
+
+  it("refuses a build while a street in the group is mortgaged", async () => {
+    await open("us:06", { owners: LIGHT_BLUE, mortgaged: ["us:08"] });
+
+    expect(screen.getByRole("button", { name: "Build hotel" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getAllByText("You cannot build while a street in the group is mortgaged."),
+    ).toHaveLength(2);
+  });
+
+  it("refuses a fifth house, and allows the hotel instead", async () => {
+    await open("us:06", {
+      owners: LIGHT_BLUE,
+      houses: { "us:06": 4, "us:08": 4, "us:09": 4 },
+    });
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getByText("That street already has four houses — build a hotel instead."),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Build hotel" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+
+  it("refuses a build on a street that already has a hotel", async () => {
+    await open("us:06", {
+      owners: LIGHT_BLUE,
+      houses: { "us:06": 5, "us:08": 5, "us:09": 5 },
+    });
+
+    expect(
+      screen.getAllByText("That street already has a hotel.").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("refuses an uneven build", async () => {
+    await open("us:06", { owners: LIGHT_BLUE, houses: { "us:06": 1 } });
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getByText("Build evenly: every street in the group needs a house first."),
+    ).toBeDefined();
+  });
+
+  it("refuses a hotel before four houses", async () => {
+    await open("us:06", { owners: LIGHT_BLUE, houses: { "us:06": 2 } });
+
+    expect(screen.getByRole("button", { name: "Build hotel" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getByText("A hotel replaces four houses, so that street needs four first."),
+    ).toBeDefined();
+  });
+
+  it("refuses houses on a railroad", async () => {
+    await open("us:05", { owners: { "us:05": "p1" } });
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    // Build house, build hotel and sell house all say the same thing.
+    expect(
+      screen.getAllByText("Only a street can have houses on it.").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("refuses a sale when there is no house", async () => {
+    await open("us:06", { owners: LIGHT_BLUE });
+
+    expect(screen.getByRole("button", { name: "Sell house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("There is no house to sell.")).toBeDefined();
+  });
+
+  it("refuses to sell a hotel one house at a time", async () => {
+    await open("us:06", { owners: LIGHT_BLUE, houses: { "us:06": 5 } });
+
+    expect(screen.getByRole("button", { name: "Sell house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("A hotel cannot be sold as a house.")).toBeDefined();
+  });
+
+  it("refuses a mortgage while houses stand on the space", async () => {
+    await open("us:06", { owners: LIGHT_BLUE, houses: { "us:06": 2 } });
+
+    expect(screen.getByRole("button", { name: "Mortgage" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("Sell the houses before mortgaging.")).toBeDefined();
+  });
+
+  it("refuses to mortgage a space twice", async () => {
+    await open("us:05", { owners: { "us:05": "p1" }, mortgaged: ["us:05"] });
+
+    expect(screen.getByRole("button", { name: "Mortgage" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("This space is already mortgaged.")).toBeDefined();
+  });
+
+  it("refuses a redemption when the space is not mortgaged", async () => {
+    await open("us:05", { owners: { "us:05": "p1" } });
+
+    expect(screen.getByRole("button", { name: "Redeem" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("This space is not mortgaged.")).toBeDefined();
+  });
+
+  it("refuses every change once the game has ended", async () => {
+    await open("us:06", { status: "ended", owners: LIGHT_BLUE });
+
+    // The five changes, plus the buy section's own reason.
+    expect(screen.getAllByText("This game has ended.")).toHaveLength(6);
   });
 });
