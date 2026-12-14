@@ -8,46 +8,67 @@ import { formatMoney } from "@/lib/money";
 import type {
   BoardSpaceRow,
   GameStatus,
+  HoldingAction,
   HoldingWithSpace,
   PlayerCard,
 } from "@/lib/types";
+
+/** §2 steps 13–14's five actions, in the order the panel offers them. */
+const ACTIONS: { action: HoldingAction; label: string }[] = [
+  { action: "build_house", label: "Build house" },
+  { action: "build_hotel", label: "Build hotel" },
+  { action: "sell_house", label: "Sell house" },
+  { action: "mortgage", label: "Mortgage" },
+  { action: "redeem", label: "Redeem" },
+];
+
+/** One request at a time, whether it is §2 step 11's buy or steps 13–14. */
+type Busy = "buy" | HoldingAction | null;
 
 type HoldingDetailProps = {
   /** The space the banker tapped, from the board data (§6.7). */
   space: BoardSpaceRow;
   /** Its holding row when it has one: every ownable space does after Setup (§7). */
   holding: HoldingWithSpace | undefined;
+  /** The game's own holdings, every ownable space: the group rules need them all (§6.7). */
+  holdings: HoldingWithSpace[];
   players: PlayerCard[];
   gameStatus: GameStatus;
   /** The game's currency symbol, read from the game row (§7). */
   currencySymbol: string;
   /** The ledger screen's URL with no space open, for Close. */
   closeHref: string;
-  /** A buy is in flight: the controls are disabled and say so. */
-  buying: boolean;
+  /** The request in flight, if any: every control is disabled and says so. */
+  busy: Busy;
   /** The server's refusal, shown exactly as it arrived (§8). */
   failure: string | null;
-  /** What the last successful buy did, in the banker's words. */
+  /** What the last successful write did, in the banker's words. */
   status: string | null;
   /** Sends §8's body, `{ action: "buy", playerId }`, for the chosen buyer. */
   onBuy: (playerId: string) => void;
+  /** Sends §8's body, `{ action, version }`, with the version this screen read. */
+  onAct: (action: HoldingAction) => void;
 };
 
 /**
- * §6.7's space detail: the facts of one space, and **Buy**.
+ * §6.7's space detail: the facts of one space, **Buy**, and — once it is owned —
+ * the five changes of §2 steps 13–14.
  *
- * The price is the board's (`space.price`), never a figure typed here — §9 says
- * the client never supplies an amount, and §6.7's done-when says buying the
- * printed price with nothing entered should be the whole interaction.
+ * The price, the house cost, the mortgage value and the redemption amount are
+ * the board's (`space`), never figures typed here — §9 says the client never
+ * supplies an amount, and the route reads the same row.
+ *
+ * **The version sent with an action is the one this screen read.** There is no
+ * number kept here and none invented: the holding arrives from the read and is
+ * passed straight back. That is what makes §9 rule 10's stale-version refusal
+ * possible, and the screen treats a 409 as "someone changed this space", not as
+ * something to retry with the same number.
  *
  * Buying asks **which player** before anything is sent, because the button and
- * the money are one action: pressing a player's name is the confirmation. The
- * four reasons a buy cannot go ahead (§13, CLAUDE.md: an action states why it
- * is disabled) are computed here and written beside the button; a space nobody
- * can own says it is not for sale and has no button at all.
- *
- * The banker can press once: `buying` comes from the screen, which holds the
- * request in flight, and every control here is disabled while it is true.
+ * the money are one action. Every disabled action says why in words, beside it,
+ * because §13 forbids carrying the reason in colour alone. The banker can press
+ * once: `busy` comes from the screen, which holds the request in flight, and
+ * every control here is disabled while it is not null.
  */
 export function HoldingDetail({
   space,
@@ -56,10 +77,11 @@ export function HoldingDetail({
   gameStatus,
   currencySymbol,
   closeHref,
-  buying,
+  busy,
   failure,
   status,
   onBuy,
+  onAct,
 }: HoldingDetailProps) {
   const [choosingBuyer, setChoosingBuyer] = useState(false);
 
@@ -80,7 +102,7 @@ export function HoldingDetail({
 
   function buyBlockedBecause(): string | null {
     if (space.price === null) return null;
-    if (buying) return "Buying…";
+    if (busy !== null) return "Working…";
     if (gameStatus === "ended") return "This game has ended.";
     if (gameStatus === "setup") return "This game has not started yet.";
     if (holding === undefined) return "This space has no holding to buy.";
@@ -105,7 +127,7 @@ export function HoldingDetail({
       </div>
 
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-        <Fact label="Owner" value={ownerId === null ? "Unowned" : ownerLabel} />
+        <Fact label="Owner" value={ownerLabel} />
         <Fact
           label="Houses"
           value={houses === 0 ? "None" : houses === 5 ? "Hotel" : String(houses)}
@@ -141,42 +163,61 @@ export function HoldingDetail({
       {space.price === null ? (
         <p className="text-sm text-text-dim">This space is not for sale.</p>
       ) : (
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              type="button"
-              disabled={blocked !== null}
-              onClick={() => setChoosingBuyer(true)}
-            >
-              {buying ? "Working…" : `Buy for ${formatMoney(space.price, currencySymbol)}`}
-            </Button>
-            {blocked !== null ? (
-              <span className="text-xs text-text-dim">{blocked}</span>
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="button"
+                disabled={blocked !== null || busy !== null}
+                onClick={() => setChoosingBuyer(true)}
+              >
+                {busy === "buy"
+                  ? "Working…"
+                  : `Buy for ${formatMoney(space.price, currencySymbol)}`}
+              </Button>
+              {blocked !== null ? <span className="text-xs text-text-dim">{blocked}</span> : null}
+            </div>
+
+            {showBuyers ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm text-text">Who is buying?</p>
+                <div className="flex flex-wrap gap-2">
+                  {players.map((player) => (
+                    <Button
+                      key={player.id}
+                      type="button"
+                      variant="outline"
+                      disabled={busy !== null || player.status === "bankrupt"}
+                      onClick={() => onBuy(player.id)}
+                    >
+                      {player.name}
+                      {player.status === "bankrupt" ? " (out)" : ""}
+                    </Button>
+                  ))}
+                </div>
+                <span className="text-xs text-text-dim">
+                  The price is the board&apos;s. Pressing a player buys it for them.
+                </span>
+              </div>
             ) : null}
           </div>
 
-          {showBuyers ? (
-            <div className="flex flex-col gap-2">
-              <p className="text-sm text-text">Who is buying?</p>
-              <div className="flex flex-wrap gap-2">
-                {players.map((player) => (
-                  <Button
-                    key={player.id}
-                    type="button"
-                    variant="outline"
-                    disabled={buying || player.status === "bankrupt"}
-                    onClick={() => onBuy(player.id)}
-                  >
-                    {player.name}
-                    {player.status === "bankrupt" ? " (out)" : ""}
-                  </Button>
-                ))}
+          <div className="flex flex-col gap-2">
+            {ACTIONS.map(({ action, label }) => (
+              <div key={action} className="flex flex-wrap items-center gap-3">
+                <Button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => onAct(action)}
+                >
+                  {busy === action ? "Working…" : label}
+                </Button>
+                <span className="text-xs text-text-dim">
+                  {actionAmountLine(action, space, currencySymbol)}
+                </span>
               </div>
-              <span className="text-xs text-text-dim">
-                The price is the board&apos;s. Pressing a player buys it for them.
-              </span>
-            </div>
-          ) : null}
+            ))}
+          </div>
         </div>
       )}
     </Panel>
@@ -191,4 +232,35 @@ function Fact({ label, value }: { label: string; value: string }) {
       <dd className="font-sans text-sm text-text">{value}</dd>
     </div>
   );
+}
+
+/** What the action moves, in minor units, from the board row (§7). */
+function actionAmount(action: HoldingAction, space: BoardSpaceRow): number | null {
+  if (action === "build_house" || action === "build_hotel") return space.house_cost;
+
+  if (action === "sell_house") {
+    if (space.house_cost === null || space.house_cost % 2 !== 0) return null;
+    return space.house_cost / 2;
+  }
+
+  if (action === "mortgage") return space.mortgage_value;
+
+  // Redeem: the mortgage value plus 10%, rounded up to a whole minor unit
+  // (§6.7), exactly as the route computes it.
+  if (space.mortgage_value === null) return null;
+  return space.mortgage_value + Math.ceil(space.mortgage_value / 10);
+}
+
+/** The amount, said the way the money moves: costs, returns, pays. */
+function actionAmountLine(
+  action: HoldingAction,
+  space: BoardSpaceRow,
+  currencySymbol: string,
+): string {
+  const amount = actionAmount(action, space);
+  if (amount === null) return "";
+
+  const verb =
+    action === "sell_house" ? "Returns" : action === "mortgage" ? "Pays" : "Costs";
+  return `${verb} ${formatMoney(amount, currencySymbol)}.`;
 }
