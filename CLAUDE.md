@@ -67,6 +67,22 @@ npm run build
 - If the preview is broken but local is fine, it is almost always an environment variable missing
   from the preview environment. Check the names in §11 before debugging the code.
 - Never point a preview, a local run or a test at the production database.
+- **A preview URL is behind Vercel SSO, so nobody on this team can open one from a sandbox** — the
+  request comes back as a login redirect, not the app. The check a developer runs is a **local
+  render**, and it is the one that matters for anything visual: Clerk draws its screens in the
+  browser, so they are not in the server's HTML and no unit test can see them.
+
+  ```
+  npm run dev
+  chromium --headless --no-sandbox --disable-gpu --virtual-time-budget=8000 \
+    --window-size=1280,900 --screenshot=after-1280.png http://localhost:3000/sign-in
+  chromium --headless --no-sandbox --disable-gpu --virtual-time-budget=8000 \
+    --window-size=360,900 --screenshot=after-360.png http://localhost:3000/sign-in
+  ```
+
+  Take both widths — §13's one-handed phone is 360 px — and look at the pictures. A structural test
+  cannot see a stylesheet: a test asserting "exactly one panel" passed on a screen showing two
+  cards. The preview itself stays the owner's to open.
 
 ## When you must stop and ask
 

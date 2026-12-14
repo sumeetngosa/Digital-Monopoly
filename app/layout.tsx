@@ -1,7 +1,7 @@
 import { ClerkProvider } from "@clerk/nextjs";
 import type { Metadata } from "next";
 import { IBM_Plex_Mono, Inter } from "next/font/google";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { APP_NAME } from "@/lib/app-config";
 import "./globals.css";
 
@@ -21,64 +21,109 @@ const plexMono = IBM_Plex_Mono({
 });
 
 /**
+ * Clerk's own type for its `appearance` prop, read off the provider rather than
+ * restated. The `satisfies` below is the point of the alias: TypeScript only
+ * reports an unknown property in a *fresh* object literal, and an object
+ * assigned to a plain `const` is no longer fresh by the time it reaches the
+ * provider — which is how four `variables` names Clerk had already renamed
+ * passed `npm run typecheck` while doing nothing at all on the screen.
+ *
+ * It settles `variables` and `options`. It does not settle `elements` — see
+ * `ClerkElementName` below, which does.
+ */
+type ClerkAppearance = NonNullable<
+  ComponentProps<typeof ClerkProvider>["appearance"]
+>;
+
+/**
+ * The element names Clerk's version actually has.
+ *
+ * `satisfies ClerkAppearance` accepts any key in an `elements` object: the type
+ * is a union of `Partial<Record<name, string | CSSObject>>`, one member per
+ * element, and `CSSObject` is broad enough that TypeScript reports nothing. A
+ * misspelled name there is a silent no-op — the same failure that shipped twice.
+ *
+ * The names are still recoverable from Clerk: inferring the key of each member
+ * of that union gives back the list. Rolling it into an object type makes a name
+ * Clerk does not have a compile error.
+ *
+ * If Clerk ever reshapes `Elements` so the inference stops working, this
+ * collapses to `never` and every element below fails to compile — loud, in CI,
+ * which is the right way round for it to break.
+ */
+type ElementNameOf<T> = T extends Partial<Record<infer Name, unknown>>
+  ? Name
+  : never;
+type ClerkElementName = ElementNameOf<
+  NonNullable<ClerkAppearance["elements"]>
+>;
+
+/**
+ * The two things `variables` cannot say for us.
+ *
+ * - Clerk draws a fixed 25rem card; §13's panel is sized by the column it is in,
+ *   which is narrower, so the card's content hung past the panel's edge. Both
+ *   wrappers are told to take the width they are given.
+ * - Clerk derives an input's border from its own neutral colour at 15% opacity.
+ *   That is not a §13 token and it is barely visible on the panel, so the unit's
+ *   edge goes on instead.
+ */
+const CLERK_ELEMENTS = {
+  rootBox: "w-full",
+  cardBox: "w-full",
+  formFieldInput: "border border-unit-edge",
+} satisfies Partial<Record<ClerkElementName, string>>;
+
+/**
  * Clerk's screens, in the unit's colours — set here rather than on the sign-in
  * page, because Clerk draws more than the sign-in form: the banker's button in
  * the header is Clerk's too, and a palette that lives on one screen is a palette
  * the next Clerk component will not have.
  *
- * Two mechanisms, and the reason for both:
+ * Three mechanisms, and what each one is for:
  *
+ * - **`cssLayerName`** puts Clerk's stylesheet inside a CSS layer. Without it
+ *   Clerk injects plain, unlayered rules, and an unlayered rule beats every rule
+ *   inside `@layer utilities` — which is where Tailwind v4 puts each class in
+ *   `elements` below. This is why the previous attempt's element classes applied
+ *   to nothing while its variables worked. `globals.css` declares the order:
+ *   Clerk's layer after Tailwind's own, before `utilities`.
  * - **`variables`** reads §13's custom properties, which is what keeps the
- *   palette defined in exactly one place. Clerk resolves some of these and not
- *   others — `colorPrimary` reaches its button, while the text and input colours
- *   do not, which is what the product owner saw as dark text on a dark panel.
- *   Values that Clerk derives rather than uses verbatim do not survive a
- *   `var(...)`, and it falls back to its own light defaults for them.
- * - **`elements`** paints the surfaces §13 is actually about, with the Tailwind
- *   classes those same tokens generate. A class is applied as written, so this
- *   half does not depend on how Clerk derives anything.
+ *   palette defined in exactly one place. The names are Clerk v7's: it renamed
+ *   `colorText` → `colorForeground`, `colorTextSecondary` → `colorMutedForeground`,
+ *   `colorInputBackground` → `colorInput` and `colorInputText` → `colorInputForeground`,
+ *   and the old spellings are not in its type — it ignores them without a word.
+ * - **`options.elevation: "flush"`** is Clerk's own switch for drawing inside
+ *   somebody else's container: it takes the border, the corner radius, the
+ *   shadow and the padding off its card, so the unit's `Panel` is the only
+ *   surface on the screen. Being an option rather than a class, it cannot be
+ *   overridden back by a stylesheet.
  *
- * Every element name below was read from the installed `@clerk/react` types, not
- * guessed: a name Clerk does not know is ignored in silence, which is the same
- * failure this fix is about. Nothing here is a hex value.
+ * Every name below was read from the installed `@clerk/react` types, not
+ * guessed. Nothing here is a hex value.
  */
 const CLERK_APPEARANCE = {
+  cssLayerName: "clerk",
   variables: {
     colorPrimary: "var(--lcd-digit)",
+    colorPrimaryForeground: "var(--lcd-bg)",
     colorBackground: "var(--unit-panel)",
-    colorText: "var(--text)",
-    colorTextSecondary: "var(--text-dim)",
-    colorInputBackground: "var(--unit-body)",
-    colorInputText: "var(--text)",
+    colorForeground: "var(--text)",
+    colorMutedForeground: "var(--text-dim)",
+    colorInput: "var(--unit-body)",
+    colorInputForeground: "var(--text)",
     colorDanger: "var(--lcd-alert)",
     colorSuccess: "var(--pay-in)",
-    // §13: 4 px on keys. Clerk's own radius is rounder than anything here.
+    // §13: 4 px on keys. Clerk scales its own radii from this one number — keys
+    // to it exactly, the card to twice it — so 4 px is also §13's 8 px panel.
     borderRadius: "4px",
     fontFamily: "var(--font-inter)",
   },
-  elements: {
-    // The sign-in page supplies the unit's panel, so Clerk's own card stops
-    // being a second one: same place, no surface of its own. Two offset
-    // rectangles was the other half of what the product owner saw.
-    rootBox: "w-full",
-    cardBox: "w-full bg-transparent shadow-none",
-    card: "bg-transparent shadow-none border-0",
-
-    headerTitle: "font-sans text-text",
-    headerSubtitle: "font-sans text-text-dim",
-    formFieldLabel: "font-sans text-text-dim",
-    formFieldInput:
-      "min-h-11 rounded-key border border-unit-edge bg-unit-body text-text placeholder:text-text-dim",
-    formFieldErrorText: "text-lcd-alert",
-    formButtonPrimary: "rounded-key bg-lcd-digit text-lcd-bg hover:opacity-90",
-    dividerText: "text-text-dim",
-    footerActionText: "text-text-dim",
-    footerActionLink: "text-lcd-digit",
-    alertText: "text-lcd-alert",
-    identityPreviewText: "text-text",
-    otpCodeFieldInput: "rounded-key border border-unit-edge bg-unit-body text-text",
+  options: {
+    elevation: "flush",
   },
-} as const;
+  elements: CLERK_ELEMENTS,
+} satisfies ClerkAppearance;
 
 export const metadata: Metadata = {
   title: APP_NAME,

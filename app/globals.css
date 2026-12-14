@@ -1,3 +1,14 @@
+/* The cascade order, declared before anything is imported into it.
+   Clerk injects its stylesheet unlayered unless it is given a layer name, and an
+   unlayered rule beats every rule inside a layer — so every Tailwind class in
+   Clerk's `appearance.elements` was losing to Clerk's own stylesheet, whatever
+   order they appeared in. `cssLayerName` on the provider puts Clerk's rules in
+   `clerk`, and this line is what makes `utilities` win over them: a layer's
+   place in the order is fixed by where its name is first declared, and Clerk's
+   name is declared here, after Tailwind's own layers and before `utilities`.
+   `@layer` statements, unlike blocks, may precede `@import`. */
+@layer theme, base, components, clerk, utilities;
+
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -8,6 +19,15 @@
    chunky buttons. Every colour in the app is one of these; a hex value in a
    component is a review failure. */
 :root {
+  /* §13 is a dark design, and without this the browser does not know it: it
+     paints a white canvas until the stylesheet lands, and renders every native
+     control — and `light-dark()` — in its light branch. Clerk's own stylesheet
+     is where that last one bites: its neutral colour is `light-dark(#000, #fff)`
+     and its neutral alphas are derived from it, so the social button's label
+     came out black at 62 % on the panel — 1.5:1, invisible. Declaring the
+     scheme is what turns those into the light-on-dark pair they were meant to
+     be, and it is a declaration, not a colour: §13's palette is unchanged. */
+  color-scheme: dark;
   --unit-body: #1c1c1e;
   --unit-panel: #2a2a2e;
   --unit-edge: #3a3a3f;
