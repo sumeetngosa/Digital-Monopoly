@@ -23,6 +23,7 @@ import type {
   HoldingRow,
   MinorUnits,
   PlayerRow,
+  ReverseTransactionRequest,
   TransactionRow,
   TxnKind,
 } from "@/lib/types";
@@ -72,6 +73,13 @@ export const BANKRUPTCY_MESSAGES = {
   notFound: "That game is not here.",
   notActive: "This game is not being played, so nothing can change.",
   refused: "That bankruptcy cannot be declared right now.",
+} as const;
+
+/** §8 `POST /api/transactions/[id]/reverse`: the words for its refusals. */
+export const REVERSAL_MESSAGES = {
+  notFound: "That entry is not here.",
+  gameNotActive: "This game is not being played, so nothing can change.",
+  refused: "That entry cannot be reversed right now.",
 } as const;
 
 export type MovementCheck =
@@ -328,6 +336,35 @@ export function checkBankruptcyBody(value: unknown): BankruptcyBodyCheck {
     allowed: true,
     body: { playerId, creditorPlayerId: creditor, idempotencyKey },
   };
+}
+
+export type ReverseBodyCheck =
+  | { allowed: true; body: ReverseTransactionRequest }
+  | { allowed: false; code: ApiErrorCode; message: string };
+
+/**
+ * §8's body for a reversal: `{ idempotencyKey }` and nothing else.
+ *
+ * There is no amount and no row id in the body — the entry to reverse is the
+ * path's, and the opposite is whatever that row says (§6.6, §9 rule 6). The key
+ * makes a double tap one reversal, not two.
+ */
+export function checkReverseBody(value: unknown): ReverseBodyCheck {
+  if (!isRecord(value)) {
+    return { allowed: false, code: "validation", message: GAME_MESSAGES.badRequest };
+  }
+
+  const idempotencyKey = value.idempotencyKey;
+
+  if (
+    typeof idempotencyKey !== "string" ||
+    idempotencyKey.trim().length === 0 ||
+    idempotencyKey.length > IDEMPOTENCY_KEY_MAX_LENGTH
+  ) {
+    return { allowed: false, code: "validation", message: LEDGER_MESSAGES.keyRequired };
+  }
+
+  return { allowed: true, body: { idempotencyKey } };
 }
 
 /**
@@ -642,4 +679,53 @@ export function readBankruptcyOutcome(
   }
 
   return { transactions, holdings };
+}
+
+/**
+ * `reverse_transaction`'s answer, read rather than trusted (§6.6, §8).
+ *
+ * The function returns `jsonb`, so this is the boundary where that stops being
+ * somebody else's problem. Its `balances` are not read here: the route reads
+ * `player_balances` for those, as the other money routes do (§9 rule 5).
+ *
+ * The rows have to describe **this** reversal: every row is a `reversal` in one
+ * game, under one new batch, each reversing a different original; the entry the
+ * route named is among them (a batch reversal includes it). A shape that is not
+ * that is a refusal to answer, never a cast.
+ */
+export function readReverseResult(
+  value: unknown,
+  transactionId: string,
+): TransactionRow[] | null {
+  const rows = readTransactionResult(value);
+
+  if (!rows || rows.length === 0) return null;
+
+  const gameId = rows[0].game_id;
+  const reversed = new Set<string>();
+  let batchId: string | null = null;
+
+  for (const row of rows) {
+    if (row.kind !== "reversal") return null;
+    if (row.game_id !== gameId) return null;
+    if (row.amount <= 0) return null;
+    if (row.batch_id === null) return null;
+    if (row.reverses_transaction_id === null) return null;
+
+    // A row reverses once, and two rows in one answer cannot reverse the same
+    // original (§7's unique key).
+    if (reversed.has(row.reverses_transaction_id)) return null;
+    reversed.add(row.reverses_transaction_id);
+
+    if (batchId === null) {
+      batchId = row.batch_id;
+    } else if (row.batch_id !== batchId) {
+      return null;
+    }
+  }
+
+  // The reversal the route asked for, or its batch, has to be in the answer.
+  if (!reversed.has(transactionId)) return null;
+
+  return rows;
 }
