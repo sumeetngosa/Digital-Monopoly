@@ -45,6 +45,7 @@ import { POST as writeMovement } from "@/app/api/games/[id]/transactions/route";
 import { POST as collect } from "@/app/api/games/[id]/collect/route";
 import { POST as buyHolding } from "@/app/api/games/[id]/holdings/[holdingId]/route";
 import { POST as changeHolding } from "@/app/api/holdings/[id]/route";
+import { POST as chargeRent } from "@/app/api/games/[id]/rent/route";
 
 const URL_BASE = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -166,6 +167,37 @@ async function setHouses(gameId: string, spaceId: string, houses: number) {
   const { error } = await inspector
     .from("holdings")
     .update({ houses })
+    .eq("id", holding.id);
+
+  if (error) throw new Error(error.message);
+
+  const after = await holdingOf(gameId, spaceId);
+  if (!after) throw new Error(`holding ${holding.id} vanished`);
+
+  return after;
+}
+
+/**
+ * The same fixture write for ownership, houses and the mortgage flag. The rent
+ * route and `charge_rent` see only what the tables hold, so the test puts the
+ * board into the state it needs and then charges through the real path.
+ */
+async function setOwner(
+  gameId: string,
+  spaceId: string,
+  ownerPlayerId: string | null,
+  options: { houses?: number; mortgaged?: boolean } = {},
+) {
+  const holding = await holdingOf(gameId, spaceId);
+  if (!holding) throw new Error(`no holding for ${spaceId}`);
+
+  const { error } = await inspector
+    .from("holdings")
+    .update({
+      owner_player_id: ownerPlayerId,
+      houses: options.houses ?? 0,
+      mortgaged: options.mortgaged ?? false,
+    })
     .eq("id", holding.id);
 
   if (error) throw new Error(error.message);
@@ -856,6 +888,352 @@ describe("the six holding actions move the board's own numbers", () => {
   });
 });
 
+describe("charging rent moves the board's own amount", () => {
+  // A fresh game, started through the real routes: the holdings `charge_rent`
+  // needs are the ones the app creates, and GAME_LIVE's direct insert has none.
+  // The board is then put into the state each rule needs with a fixture write;
+  // the charge itself always goes through the route and the function.
+  let gameId = "";
+  let ownerId = "";
+  let payerId = "";
+  let outId = "";
+  let attempt = 0;
+
+  const nextKey = () => `integration-rent-${Date.now()}-${attempt++}`;
+
+  type RentPayload = {
+    data?: {
+      rent: number;
+      working: {
+        basis: string;
+        ownedInGroup: number;
+        doubled: boolean;
+        diceTotal: number | null;
+      };
+      transaction: {
+        id: string;
+        kind: string;
+        amount: number;
+        from_player_id: string | null;
+        to_player_id: string | null;
+        holding_id: string | null;
+      };
+    };
+    error?: { code: string; message: string };
+  };
+
+  async function rentAs(body: Record<string, unknown>) {
+    const response = await chargeRent(json(body), context(gameId));
+    const payload = (await response.json()) as RentPayload;
+
+    return { status: response.status, payload };
+  }
+
+  beforeAll(async () => {
+    signInAs("user_a");
+
+    const created = await createGame(
+      json({ name: `Rent night ${Date.now()}`, boardSet: "us" }),
+    );
+    expect(created.status).toBe(201);
+    gameId = ((await created.json()) as { data: { id: string } }).data.id;
+
+    const ids: string[] = [];
+
+    for (const [name, token] of [
+      ["Rent Owner", "dog"],
+      ["Rent Payer", "car"],
+      ["Rent Out", "hat"],
+    ] as const) {
+      const added = await addPlayer(
+        json({ name, token, colour: "#45C4C4" }),
+        context(gameId),
+      );
+      expect(added.status).toBe(201);
+      ids.push(((await added.json()) as { data: { id: string } }).data.id);
+    }
+
+    [ownerId, payerId, outId] = ids;
+
+    const started = await patchGame(json({ status: "active" }), context(gameId));
+    expect(started.status).toBe(200);
+  });
+
+  it("charges a street's printed base rent, one row from payer to owner", async () => {
+    signInAs("user_a");
+
+    // Mediterranean Avenue, Brown, $2 base. The owner does not hold the group,
+    // so there is no doubling.
+    const holding = await setOwner(gameId, "us:01", ownerId);
+    const payerBefore = await balanceOf(payerId);
+    const ownerBefore = await balanceOf(ownerId);
+
+    const { status, payload } = await rentAs({
+      holdingId: holding.id,
+      payerPlayerId: payerId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(status).toBe(201);
+    expect(payload.data?.rent).toBe(200);
+    expect(payload.data?.working).toEqual({
+      basis: "street",
+      ownedInGroup: 1,
+      doubled: false,
+      diceTotal: null,
+    });
+    expect(payload.data?.transaction).toMatchObject({
+      kind: "rent",
+      amount: 200,
+      from_player_id: payerId,
+      to_player_id: ownerId,
+      holding_id: holding.id,
+    });
+
+    // Read back from the table, and the balances from the view.
+    const rows = (await ledgerOf(gameId)).filter(
+      (row) => row.id === payload.data?.transaction.id,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "rent",
+      amount: 200,
+      from_player_id: payerId,
+      to_player_id: ownerId,
+      holding_id: holding.id,
+    });
+
+    expect((await balanceOf(payerId))?.balance).toBe((payerBefore?.balance ?? 0) - 200);
+    expect((await balanceOf(ownerId))?.balance).toBe((ownerBefore?.balance ?? 0) + 200);
+  });
+
+  it("doubles an unimproved street when the owner holds the whole colour group", async () => {
+    signInAs("user_a");
+
+    // The Brown pair, both unimproved and unmortgaged: one lot doubles.
+    await setOwner(gameId, "us:01", ownerId);
+    const holding = await setOwner(gameId, "us:03", ownerId);
+
+    const { status, payload } = await rentAs({
+      holdingId: holding.id,
+      payerPlayerId: payerId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(status).toBe(201);
+    // Baltic Avenue's printed base is $4; doubled is $8.
+    expect(payload.data?.rent).toBe(800);
+    expect(payload.data?.working).toEqual({
+      basis: "street",
+      ownedInGroup: 2,
+      doubled: true,
+      diceTotal: null,
+    });
+    expect(payload.data?.transaction).toMatchObject({ amount: 800 });
+  });
+
+  it("charges the printed table with houses, never doubled", async () => {
+    signInAs("user_a");
+
+    // Mediterranean with two houses: $30, still in a full group.
+    await setOwner(gameId, "us:01", ownerId, { houses: 2 });
+    const holding = await setOwner(gameId, "us:03", ownerId, { houses: 2 });
+
+    const { status, payload } = await rentAs({
+      holdingId: holding.id,
+      payerPlayerId: payerId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(status).toBe(201);
+    // Baltic Avenue, two houses, is $60 on the printed table.
+    expect(payload.data?.rent).toBe(6000);
+    expect(payload.data?.working).toEqual({
+      basis: "street",
+      ownedInGroup: 2,
+      doubled: false,
+      diceTotal: null,
+    });
+  });
+
+  it("charges a railroad by how many the owner holds", async () => {
+    signInAs("user_a");
+
+    const first = await setOwner(gameId, "us:05", ownerId);
+
+    const one = await rentAs({
+      holdingId: first.id,
+      payerPlayerId: payerId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(one.status).toBe(201);
+    expect(one.payload.data?.rent).toBe(2500);
+    expect(one.payload.data?.working).toEqual({
+      basis: "railroad",
+      ownedInGroup: 1,
+      doubled: false,
+      diceTotal: null,
+    });
+
+    const second = await setOwner(gameId, "us:15", ownerId);
+
+    const two = await rentAs({
+      holdingId: second.id,
+      payerPlayerId: payerId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(two.status).toBe(201);
+    expect(two.payload.data?.rent).toBe(5000);
+    expect(two.payload.data?.working).toEqual({
+      basis: "railroad",
+      ownedInGroup: 2,
+      doubled: false,
+      diceTotal: null,
+    });
+  });
+
+  it("charges a utility by the dice total, ten times for both", async () => {
+    signInAs("user_a");
+
+    const first = await setOwner(gameId, "us:12", ownerId);
+
+    const single = await rentAs({
+      holdingId: first.id,
+      payerPlayerId: payerId,
+      diceTotal: 7,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(single.status).toBe(201);
+    expect(single.payload.data?.rent).toBe(2800);
+    expect(single.payload.data?.working).toEqual({
+      basis: "utility",
+      ownedInGroup: 1,
+      doubled: false,
+      diceTotal: 7,
+    });
+
+    const second = await setOwner(gameId, "us:28", ownerId);
+
+    const both = await rentAs({
+      holdingId: second.id,
+      payerPlayerId: payerId,
+      diceTotal: 7,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(both.status).toBe(201);
+    expect(both.payload.data?.rent).toBe(7000);
+    expect(both.payload.data?.working).toEqual({
+      basis: "utility",
+      ownedInGroup: 2,
+      doubled: false,
+      diceTotal: 7,
+    });
+  });
+
+  it("refuses a mortgaged space with 422, and writes nothing", async () => {
+    signInAs("user_a");
+
+    const holding = await setOwner(gameId, "us:05", ownerId, { mortgaged: true });
+    const before = await ledgerOf(gameId);
+
+    const { status, payload } = await rentAs({
+      holdingId: holding.id,
+      payerPlayerId: payerId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(status).toBe(422);
+    expect(payload.error?.code).toBe("rule_refused");
+    expect(payload.error?.message).toContain("mortgaged");
+    expect(await ledgerOf(gameId)).toHaveLength(before.length);
+  });
+
+  it("refuses an unowned space and a payer who is out", async () => {
+    signInAs("user_a");
+
+    const unowned = await holdingOf(gameId, "us:06");
+    if (!unowned) throw new Error("the game has no us:06 holding");
+
+    const nobody = await rentAs({
+      holdingId: unowned.id,
+      payerPlayerId: payerId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(nobody.status).toBe(422);
+    expect(nobody.payload.error?.message).toContain("Nobody owns");
+
+    // §6.9: a bankrupt player is out. A fixture write puts one out, and the
+    // route and the function still refuse the charge.
+    const { error } = await inspector
+      .from("players")
+      .update({ status: "bankrupt" })
+      .eq("id", outId);
+    if (error) throw new Error(error.message);
+
+    const owned = await holdingOf(gameId, "us:03");
+    if (!owned) throw new Error("the game has no us:03 holding");
+
+    const before = await ledgerOf(gameId);
+
+    const out = await rentAs({
+      holdingId: owned.id,
+      payerPlayerId: outId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(out.status).toBe(422);
+    expect(out.payload.error?.message).toContain("out");
+    expect(await ledgerOf(gameId)).toHaveLength(before.length);
+  });
+
+  it("answers a replayed key with 409 and charges once", async () => {
+    signInAs("user_a");
+
+    const holding = await holdingOf(gameId, "us:01");
+    if (!holding) throw new Error("the game has no us:01 holding");
+
+    const key = nextKey();
+    const request = () =>
+      rentAs({ holdingId: holding.id, payerPlayerId: payerId, idempotencyKey: key });
+
+    const first = await request();
+    const afterFirst = await ledgerOf(gameId);
+
+    const second = await request();
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(409);
+    expect(second.payload.error?.code).toBe("conflict");
+    // One row for the key, however many times it is sent (§7's unique key).
+    expect(await ledgerOf(gameId)).toHaveLength(afterFirst.length);
+  });
+
+  it("answers 404 to a banker who does not host the game", async () => {
+    const holding = await holdingOf(gameId, "us:01");
+    if (!holding) throw new Error("the game has no us:01 holding");
+
+    signInAs("user_b");
+
+    const before = await ledgerOf(gameId);
+    const { status, payload } = await rentAs({
+      holdingId: holding.id,
+      payerPlayerId: payerId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(status).toBe(404);
+    expect(payload.error?.code).toBe("not_found");
+    expect(await ledgerOf(gameId)).toHaveLength(before.length);
+
+    signInAs("user_a");
+  });
+});
+
 describe("signed out", () => {
   it("refuses every writing route before it touches the database", async () => {
     signOut();
@@ -881,6 +1259,14 @@ describe("signed out", () => {
       changeHolding(
         json({ action: "build_house", version: 1 }),
         actionContext("dddddddd-0000-0000-0000-000000000001"),
+      ),
+      chargeRent(
+        json({
+          holdingId: "dddddddd-0000-0000-0000-000000000001",
+          payerPlayerId: ALICE,
+          idempotencyKey: "nope",
+        }),
+        context(GAME_LIVE),
       ),
     ]);
 
