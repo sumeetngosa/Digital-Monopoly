@@ -1,0 +1,216 @@
+/**
+ * Rent, worked out from the board and the holdings (§6.8, §7, §9 rule 12).
+ *
+ * Pure, like `lib/board.ts`: the rent route computes with this, and so can the
+ * charge screen, so the amount the banker is shown before confirming is the
+ * same amount the server writes. Nothing here reads a rent from the request —
+ * the board row supplies the table and the holdings supply the houses and the
+ * mortgage (§9 rule 4).
+ *
+ * Every amount is a whole number of minor units. `lib/money.ts` is the only
+ * file that formats one.
+ */
+
+import { groupStanding, holdingFor, isOwnable } from "@/lib/board";
+import type {
+  ApiErrorCode,
+  BoardSpaceRow,
+  HoldingWithSpace,
+  MinorUnits,
+  RentWorking,
+} from "@/lib/types";
+
+/**
+ * §6.8: a railroad pays 25 / 50 / 100 / 200 by how many of the four the owner
+ * holds. The document writes the major-unit figures; the seeded board and the
+ * ledger are in minor units, so the table is ×100. Index is the count held.
+ */
+export const RAILROAD_RENTS: readonly MinorUnits[] = [0, 2500, 5000, 10000, 20000];
+
+/** §6.8: a utility is 4× the dice total, or 10× when the owner holds both. */
+export const UTILITY_MULTIPLIER_SINGLE = 4;
+export const UTILITY_MULTIPLIER_BOTH = 10;
+
+/** Two dice: the lowest total is 2 and the highest is 12. */
+export const DICE_TOTAL_MIN = 2;
+export const DICE_TOTAL_MAX = 12;
+
+export const RENT_MESSAGES = {
+  notOwnable: "That space does not charge rent.",
+  notOwned: "Nobody owns that space, so there is no rent to collect.",
+  diceRequired: `A utility's rent is the dice total times four, so enter a total of ${DICE_TOTAL_MIN} to ${DICE_TOTAL_MAX}.`,
+  streetMissing: "The board is missing that street's rent. Try again in a moment.",
+} as const;
+
+/** `POST /api/games/[id]/rent`'s two inputs beyond the ids (§8). */
+export type RentInput = {
+  space: BoardSpaceRow;
+  /** The game's holdings, each joined to its space (§7). */
+  holdings: HoldingWithSpace[];
+  /** Utilities only: the dice total the banker entered (§6.8). */
+  diceTotal?: number | null;
+};
+
+/**
+ * The rent, and the working shaped exactly as `RentWorking` in the contract
+ * (§8) so the screen can show how the amount was reached before it is charged.
+ */
+export type RentComputation =
+  | { allowed: true; rent: MinorUnits; working: RentWorking }
+  | { allowed: false; code: ApiErrorCode; message: string };
+
+/** A dice total the unit can work with: a whole number from two dice. */
+export function isValidDiceTotal(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= DICE_TOTAL_MIN &&
+    value <= DICE_TOTAL_MAX
+  );
+}
+
+/** §6.8: the printed table is indexed by houses, with 5 meaning a hotel. */
+function streetRent(space: BoardSpaceRow, houses: number): MinorUnits | null {
+  switch (houses) {
+    case 0:
+      return space.rent_base;
+    case 1:
+      return space.rent_1;
+    case 2:
+      return space.rent_2;
+    case 3:
+      return space.rent_3;
+    case 4:
+      return space.rent_4;
+    case 5:
+      return space.rent_hotel;
+    default:
+      return null;
+  }
+}
+
+function countOwned(
+  holdings: HoldingWithSpace[],
+  kind: "railroad" | "utility",
+  ownerPlayerId: string,
+): number {
+  return holdings.filter(
+    (holding) =>
+      holding.space.kind === kind && holding.owner_player_id === ownerPlayerId,
+  ).length;
+}
+
+function refused(message: string, code: ApiErrorCode = "rule_refused"): RentComputation {
+  return { allowed: false, code, message };
+}
+
+/**
+ * Works out the rent for one space (§6.8).
+ *
+ * - A street pays its printed table; an unimproved lot (no houses) is doubled
+ *   when the owner holds every space in a complete, unmortgaged colour group.
+ *   With houses or a hotel, the printed table stands.
+ * - A railroad pays by how many of the four the owner holds.
+ * - A utility asks for the dice total and pays 4×, or 10× for both.
+ * - A mortgaged space charges nothing.
+ */
+export function computeRent(input: RentInput): RentComputation {
+  const { space, holdings, diceTotal } = input;
+
+  if (!isOwnable(space)) {
+    return refused(RENT_MESSAGES.notOwnable);
+  }
+
+  const holding = holdingFor(space, holdings);
+  const owner = holding?.owner_player_id ?? null;
+
+  if (!holding || owner === null) {
+    return refused(RENT_MESSAGES.notOwned);
+  }
+
+  if (space.kind === "street") {
+    const standing = groupStanding(space, holdings, owner);
+
+    // §6.8: a mortgaged space charges nothing. The working still says how the
+    // group stands, but there is no doubling on an amount of zero.
+    if (holding.mortgaged) {
+      return {
+        allowed: true,
+        rent: 0,
+        working: {
+          basis: "street",
+          ownedInGroup: standing.owned.length,
+          doubled: false,
+          diceTotal: null,
+        },
+      };
+    }
+
+    const printed = streetRent(space, holding.houses);
+
+    if (printed === null) {
+      return refused(RENT_MESSAGES.streetMissing, "server_error");
+    }
+
+    const doubled =
+      holding.houses === 0 && standing.complete && !standing.anyMortgaged;
+
+    return {
+      allowed: true,
+      rent: doubled ? printed * 2 : printed,
+      working: {
+        basis: "street",
+        ownedInGroup: standing.owned.length,
+        doubled,
+        diceTotal: null,
+      },
+    };
+  }
+
+  if (space.kind === "railroad") {
+    const owned = countOwned(holdings, "railroad", owner);
+
+    return {
+      allowed: true,
+      rent: holding.mortgaged ? 0 : RAILROAD_RENTS[Math.min(owned, 4)],
+      working: {
+        basis: "railroad",
+        ownedInGroup: owned,
+        doubled: false,
+        diceTotal: null,
+      },
+    };
+  }
+
+  const owned = countOwned(holdings, "utility", owner);
+
+  if (holding.mortgaged) {
+    return {
+      allowed: true,
+      rent: 0,
+      working: {
+        basis: "utility",
+        ownedInGroup: owned,
+        doubled: false,
+        diceTotal: isValidDiceTotal(diceTotal) ? diceTotal : null,
+      },
+    };
+  }
+
+  if (!isValidDiceTotal(diceTotal)) {
+    return refused(RENT_MESSAGES.diceRequired, "validation");
+  }
+
+  const multiplier = owned >= 2 ? UTILITY_MULTIPLIER_BOTH : UTILITY_MULTIPLIER_SINGLE;
+
+  return {
+    allowed: true,
+    rent: diceTotal * multiplier * 100,
+    working: {
+      basis: "utility",
+      ownedInGroup: owned,
+      doubled: false,
+      diceTotal,
+    },
+  };
+}

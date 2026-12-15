@@ -262,7 +262,7 @@ refused with the reason.
 |---|---|
 | **What** | Rent worked out by the app, never keyed in. |
 | **Where** | `lib/rent.ts`, `app/api/games/[id]/rent`, `components/charge-rent.tsx` |
-| **Behaviour** | Streets: the rent table by houses (0–4, then hotel), **doubled when the owner holds every space in the colour group and none of them is mortgaged**. Railroads: 25 / 50 / 100 / 200 by how many the owner holds. Utilities: 4× the dice total, or 10× if the owner holds both — so the app asks for the dice total and nothing else. A mortgaged space charges nothing. The screen always shows how the amount was reached before it is confirmed. |
+| **Behaviour** | Streets: the rent table by houses (0–4, then hotel), **doubled on unimproved lots when the owner holds every space in the colour group and none of them is mortgaged**. Railroads: 25 / 50 / 100 / 200 by how many the owner holds. Utilities: 4× the dice total, or 10× if the owner holds both — so the app asks for the dice total and nothing else. A mortgaged space charges nothing. The screen always shows how the amount was reached before it is confirmed. |
 | **Depends on** | §6.7 |
 
 **Done when** a unit test proves the rent for every space of both sets against the printed title
