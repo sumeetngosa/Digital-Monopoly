@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 import type { GameStatus, PlayerCard } from "@/lib/types";
 
 type EndGameDialogProps = {
@@ -56,6 +57,11 @@ export function EndGameDialog({
     if (!busy) submitting.current = false;
   }, [busy]);
 
+  // §13: focus enters the dialog, Tab stays inside it, and closing returns focus
+  // to the table's End game button. The first enabled control is picked, so a
+  // first player who is out cannot leave focus behind the overlay.
+  const panelRef = useDialogFocus(open);
+
   if (!open) return null;
 
   const ended = gameStatus === "ended";
@@ -83,10 +89,12 @@ export function EndGameDialog({
       }}
     >
       <Panel
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="end-game-title"
-        className="flex w-full max-w-md flex-col gap-4 p-4"
+        className="flex w-full max-w-md flex-col gap-4 p-4 outline-none"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex flex-col gap-1">
@@ -107,7 +115,7 @@ export function EndGameDialog({
               <p className="text-xs text-text-dim">There are no players at this table.</p>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              {players.map((player, index) => {
+              {players.map((player) => {
                 const out = player.status === "bankrupt";
 
                 return (
@@ -116,7 +124,6 @@ export function EndGameDialog({
                     type="button"
                     variant={player.id === winnerId ? "default" : "outline"}
                     aria-pressed={player.id === winnerId}
-                    autoFocus={index === 0}
                     disabled={busy || out}
                     onClick={() => setWinnerId(player.id)}
                   >

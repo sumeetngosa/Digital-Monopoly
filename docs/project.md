@@ -120,7 +120,7 @@ No paid tier is planned: there is no billing code, no pricing page and no usage 
 |---|---|---|---|
 | **Local** | `localhost:3000`, `npm run dev` | Supabase local stack via `supabase start` (Docker), migrated from `supabase/migrations` | Any developer, any time. |
 | **Preview** | One Vercel preview deployment per pull request, built from that branch | The **staging** Supabase project — the second free project, schema identical to production, its own fake data | Automatic on every push to a PR branch. |
-| **Production** | Vercel production, built from `main` | The **production** Supabase project | The product owner, once, in the last phase (plan.md Phase 6). No developer ever deploys production. |
+| **Production** | Vercel production, built from `main` | The **staging** Supabase project — one project serves preview and production for this release, by the product owner's decision (2026-12-15) | The product owner, once, in the last phase (plan.md Phase 6). No developer ever deploys production. |
 
 **Database rules.**
 
@@ -136,6 +136,7 @@ No paid tier is planned: there is no billing code, no pricing page and no usage 
   into preview. A preview game is a fake game.
 - Board data (the 40 spaces of each set, §6.7) is seeded by a migration, not by hand, so every
   environment has the same prices.
+- **One environment for this release.** Production uses the same Clerk application and Supabase project as preview. There is no separate production database; CI's staging migration is the release migration. Preview URLs are SSO-locked to the team, but a preview reads and writes the same games as the live app, so never put anything beyond a display name in it (§9 rule 23).
 
 ---
 
@@ -478,7 +479,7 @@ Every pull request is checked against this table. A rule here is not a preferenc
 | 15 | A forged Clerk webhook creates users | The webhook route verifies the Svix signature with `CLERK_WEBHOOK_SECRET` and rejects anything unsigned. |
 | 16 | SQL is injected through a name or a memo | All database access goes through `supabase-js` or parameterised RPC arguments. No string-built SQL anywhere. |
 | 17 | A signed-out visitor probes the API | Every route handler calls Clerk's `auth()` first and returns `401` before touching the database. `middleware.ts` protects the pages; the routes protect themselves. |
-| 18 | A stale preview points at production data | Preview and local use the staging project's keys only. The production keys live only in Vercel's production environment. |
+| 18 | A preview writes to the live games | Preview and production share the staging Clerk application and Supabase project for this release. Preview URLs are SSO-locked to the team, and the only player data is a display name (§9 rule 23). Never point a preview or a local run at any other database. |
 | 19 | Secrets are committed | `.env*` is gitignored except `.env.example`, which holds names and no values. CI fails a PR that adds a key-shaped string. |
 | 20 | A view leaks rows around RLS | `player_balances` is created with `security_invoker = true`, so it runs under the caller's policies. |
 | 21 | An ended game is edited | `status = 'ended'` blocks every write policy on `players`, `holdings` and `transactions`, and the UI hides the controls. |

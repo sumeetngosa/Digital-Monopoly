@@ -68,24 +68,38 @@ function PlayerCard({
     style: { borderLeftColor: colour },
     className: cn(
       // 4 px on the left is the player's colour; the rest is the unit's edge.
-      "flex w-32 shrink-0 flex-col gap-2 rounded-panel border border-unit-edge border-l-4 bg-unit-panel p-3 text-left",
+      // **44 units of width, not 32.** At 32 a balance as ordinary as $2,822.00
+      // was wider than the display and ran out of the card; 44 holds
+      // $1,000,000.00 at the compact size, so a card is never clipped. The
+      // strip still scrolls sideways at 360 px, as §13 intends.
+      "flex w-44 shrink-0 flex-col gap-2 rounded-panel border border-unit-edge border-l-4 bg-unit-panel p-3 text-left",
       // §13: the lift is the app's only animation, so only transform moves.
       "transition-transform outline-none select-none",
       "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lcd-digit",
       "motion-reduce:translate-y-0 motion-reduce:transition-none",
       inserted && "-translate-y-1 border-lcd-digit",
-      bankrupt && "opacity-60",
+      // §6.9's greyed-out card, without greying out its text: 60 % opacity on
+      // the whole card measured the "Out" flag at 2.79:1. The darker unit-body
+      // surface says "inactive" while every word on the card stays readable.
+      bankrupt && "bg-unit-body",
       className
     ),
   } as const
 
   const content = (
     <>
-      <span className="flex items-center gap-2">
-        <span className="text-lg">{token}</span>
+      <span className="flex flex-col gap-0.5">
+        {/* The token and the name each get a line. Beside each other, "wheelbarrow"
+            and a name did not both fit a card and the name was the one that lost. */}
+        <span className="truncate font-sans text-sm text-text-dim">{token}</span>
         <span className="truncate font-sans text-sm font-medium text-text">{name}</span>
       </span>
-      <LcdDisplay amount={balance} currencySymbol={currencySymbol} className="px-2 py-1" />
+      <LcdDisplay
+        amount={balance}
+        currencySymbol={currencySymbol}
+        compact
+        className="px-1 py-1"
+      />
       {bankrupt ? <span className="text-xs font-medium text-text-dim">Out</span> : null}
     </>
   )

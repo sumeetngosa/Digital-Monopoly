@@ -14,6 +14,13 @@ type LcdDisplayProps = Omit<ComponentProps<"div">, "children"> & {
    * nothing and gets no label.
    */
   label?: string
+  /**
+   * A narrower card's display. §13 gives a card 44 px of width more than a
+   * player card used to have, and even then `$1,000,000.00` at the keyed
+   * amount's 24 px is wider than the card: money must be readable in full, so a
+   * card asks for the smaller size rather than clipping the digits.
+   */
+  compact?: boolean
 }
 
 /**
@@ -31,7 +38,7 @@ type LcdDisplayProps = Omit<ComponentProps<"div">, "children"> & {
  * each screen so that every balance in the app is unambiguous by construction —
  * a screen cannot forget it.
  */
-function LcdDisplay({ amount, currencySymbol, label, className, ...props }: LcdDisplayProps) {
+function LcdDisplay({ amount, currencySymbol, label, compact = false, className, ...props }: LcdDisplayProps) {
   const negative = amount < 0
 
   return (
@@ -51,7 +58,8 @@ function LcdDisplay({ amount, currencySymbol, label, className, ...props }: LcdD
       */}
       <span
         className={cn(
-          "block font-mono text-2xl tabular-nums",
+          "block font-mono tabular-nums whitespace-nowrap",
+          compact ? "text-base" : "text-2xl",
           negative ? "text-lcd-alert" : "text-lcd-digit"
         )}
       >
