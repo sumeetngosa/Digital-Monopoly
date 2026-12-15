@@ -5,10 +5,11 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError, callApi } from "@/components/api-client";
 import { CardSlot } from "@/components/card-slot";
+import { EndGameDialog } from "@/components/end-game-dialog";
 import { PropertyLedger } from "@/components/property-ledger";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
-import type { BoardSpaceRow, GameDetail } from "@/lib/types";
+import type { BoardSpaceRow, GameDetail, GameRow, UpdateGameRequest } from "@/lib/types";
 
 type Screen =
   | { state: "loading" }
@@ -37,6 +38,11 @@ export default function TablePage() {
   const router = useRouter();
   const [screen, setScreen] = useState<Screen>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
+  // §2 step 17: the End game dialog, and the one PATCH it sends. `ending` stays
+  // set until the re-read lands, so the same confirmation cannot be sent twice.
+  const [endOpen, setEndOpen] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const [endFailure, setEndFailure] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -50,13 +56,20 @@ export default function TablePage() {
         // where the banker is. The board is not read for it.
         if (detail.game.status === "setup") {
           setScreen({ state: "ready", detail, spaces: [] });
+          setEnding(false);
           return;
         }
 
         const spaces = await callApi<BoardSpaceRow[]>(`/api/boards/${detail.game.board_set}`);
-        if (live) setScreen({ state: "ready", detail, spaces });
+        if (live) {
+          setScreen({ state: "ready", detail, spaces });
+          setEnding(false);
+        }
       } catch (error) {
-        if (live) setScreen({ state: "failed", message: messageFor(error) });
+        if (live) {
+          setScreen({ state: "failed", message: messageFor(error) });
+          setEnding(false);
+        }
       }
     })();
 
@@ -115,6 +128,36 @@ export default function TablePage() {
     detail.players.map((player) => [player.id, player.name]),
   );
 
+  const ended = detail.game.status === "ended";
+  const winnerName =
+    ended && detail.game.winner_player_id !== null
+      ? (playerNames[detail.game.winner_player_id] ?? null)
+      : null;
+
+  /**
+   * §2 step 17: end the game with the chosen winner, in one PATCH (§8's
+   * `{ status: "ended", winnerPlayerId }`). The screen does not mark itself
+   * ended — it re-reads, so the winner, the frozen controls and the ledger are
+   * the server's.
+   */
+  async function endGame(winnerPlayerId: string) {
+    if (ending) return;
+    setEnding(true);
+    setEndFailure(null);
+
+    const body: UpdateGameRequest = { status: "ended", winnerPlayerId };
+
+    try {
+      await callApi<GameRow>(`/api/games/${id}`, { method: "PATCH", body });
+      setEndOpen(false);
+      // `ending` clears when the re-read lands (the effect above).
+      setAttempt((count) => count + 1);
+    } catch (error) {
+      setEndFailure(messageFor(error));
+      setEnding(false);
+    }
+  }
+
   return (
     <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -142,21 +185,63 @@ export default function TablePage() {
         currencySymbol={detail.game.currency_symbol}
       />
 
+      {ended ? (
+        <Panel className="flex flex-col gap-1 p-4">
+          <span className="text-sm font-medium text-text">
+            {winnerName === null ? "The game has ended." : `${winnerName} won the game.`}
+          </span>
+          <span className="text-xs text-text-dim">
+            The table is frozen; the ledger stays readable in History.
+          </span>
+        </Panel>
+      ) : null}
+
       {/*
-        §2 step 6: Bank opens the keypad, which is the banking unit built in
-        Phase 3 — the button is a link, not a placeholder. History still waits
-        for the ledger screen in Phase 5, and says only that.
+        §2 step 6: Bank opens the keypad. §2 step 17: once the game has ended the
+        unit is closed, and every write control is disabled with its reason
+        rather than hidden — Bank here, and the space detail and rent flow on
+        the ledger. History stays open because the ledger is still readable.
       */}
       <div className="flex flex-wrap items-center gap-3">
-        <Button asChild variant="pay-bank">
-          <Link href={`/games/${detail.game.id}/bank`}>Bank</Link>
-        </Button>
+        {ended ? (
+          <Button type="button" variant="pay-bank" disabled>
+            Bank
+          </Button>
+        ) : (
+          <Button asChild variant="pay-bank">
+            <Link href={`/games/${detail.game.id}/bank`}>Bank</Link>
+          </Button>
+        )}
+        {ended ? (
+          <span className="text-xs text-text-dim">This game has ended, so no money can move.</span>
+        ) : null}
+
         <Button type="button" variant="default" disabled>
           History
         </Button>
+        {/*
+          History's screen is P5B-T03, in review in parallel. On `main` the
+          button is still a placeholder with this note; the merge of that PR
+          turns it into the link and removes the note.
+        */}
         <span role="status" className="text-xs text-text-dim">
           History opens the ledger screen in Phase 5.
         </span>
+
+        <Button
+          type="button"
+          variant="default"
+          disabled={ended || ending}
+          onClick={() => {
+            setEndFailure(null);
+            setEndOpen(true);
+          }}
+        >
+          End game
+        </Button>
+        {ended ? (
+          <span className="text-xs text-text-dim">This game has already ended.</span>
+        ) : null}
       </div>
 
       <PropertyLedger
@@ -165,6 +250,19 @@ export default function TablePage() {
         holdings={detail.holdings}
         playerNames={playerNames}
         currencySymbol={detail.game.currency_symbol}
+      />
+
+      <EndGameDialog
+        open={endOpen}
+        onOpenChange={(open) => {
+          if (!open) setEndFailure(null);
+          setEndOpen(open);
+        }}
+        players={detail.players}
+        gameStatus={detail.game.status}
+        busy={ending}
+        failure={endFailure}
+        onConfirm={(winnerPlayerId) => void endGame(winnerPlayerId)}
       />
     </section>
   );
