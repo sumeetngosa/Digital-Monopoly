@@ -1,4 +1,5 @@
 import type { ComponentProps } from "react"
+import { Button } from "@/components/ui/button"
 import { LcdDisplay } from "@/components/lcd-display"
 import { cn } from "@/lib/utils"
 
@@ -19,6 +20,15 @@ type PlayerCardProps = Omit<ComponentProps<"button">, "children" | "onSelect"> &
   inserted?: boolean
   /** Called when the banker taps the card to insert it (§6.4). */
   onSelect?: () => void
+  /**
+   * §2 step 16: an optional **Bankrupt** action in a read-only card's footer.
+   * Only rendered when the card is not itself a button — a button inside a
+   * button is not valid HTML. The bank screen and the existing cards pass
+   * nothing, so they render exactly as before.
+   */
+  onBankrupt?: () => void
+  /** Why that action cannot be pressed (a frozen table); shown beside it. */
+  bankruptDisabledReason?: string | null
 }
 
 /**
@@ -46,6 +56,8 @@ function PlayerCard({
   bankrupt = false,
   inserted = false,
   onSelect,
+  onBankrupt,
+  bankruptDisabledReason = null,
   className,
   ...props
 }: PlayerCardProps) {
@@ -87,7 +99,28 @@ function PlayerCard({
   // not one has no business carrying a button's attributes. Anything a caller
   // passes beyond the card's own fields applies when the card is interactive.
   if (onSelect === undefined) {
-    return <div {...shared}>{content}</div>
+    return (
+      <div {...shared}>
+        {content}
+        {onBankrupt === undefined || bankrupt ? null : (
+          <div className="flex flex-col gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={bankruptDisabledReason !== null}
+              onClick={onBankrupt}
+              aria-label={`Bankrupt ${name}`}
+            >
+              Bankrupt
+            </Button>
+            {bankruptDisabledReason === null ? null : (
+              <span className="text-xs text-text-dim">{bankruptDisabledReason}</span>
+            )}
+          </div>
+        )}
+      </div>
+    )
   }
 
   return (
