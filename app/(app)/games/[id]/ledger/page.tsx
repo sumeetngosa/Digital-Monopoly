@@ -4,11 +4,13 @@ import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError, callApi } from "@/components/api-client";
+import { ChargeRent, type RentCharge } from "@/components/charge-rent";
 import { HoldingDetail } from "@/components/holding-detail";
 import { PropertyLedger } from "@/components/property-ledger";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
 import { formatMoney } from "@/lib/money";
+import { computeRent } from "@/lib/rent";
 import type {
   BoardSpaceRow,
   GameDetail,
@@ -16,6 +18,8 @@ import type {
   HoldingActionRequest,
   HoldingActionResult,
   HoldingWithSpace,
+  RentRequest,
+  RentResult,
 } from "@/lib/types";
 
 type Screen =
@@ -77,14 +81,24 @@ export default function LedgerPage() {
   const [attempt, setAttempt] = useState(0);
   // One write at a time. The value is what is in flight, so only that button
   // says "Working…" and every other control is disabled.
-  const [busy, setBusy] = useState<"buy" | HoldingAction | null>(null);
+  const [busy, setBusy] = useState<"buy" | HoldingAction | "rent" | null>(null);
   // A write's sentence belongs to the space it was about, so it carries that
   // space's id: opening another space starts with a clean panel, and the last
-  // answer never appears under the wrong space.
+  // answer never appears under the wrong space. It also says which panel asked,
+  // so a rent refusal is not printed twice — once under the space's actions and
+  // once under the rent flow.
   const [outcome, setOutcome] = useState<{
     spaceId: string;
+    flow: "holding" | "rent";
     failure: string | null;
     status: string | null;
+  } | null>(null);
+  // The dice total is the one input a utility's rent needs (§6.8). It belongs to
+  // the space it was entered for: opening another space starts with no total,
+  // so the working and the charge can never use one from the wrong space.
+  const [rentDice, setRentDice] = useState<{
+    spaceId: string;
+    total: number | null;
   } | null>(null);
 
   useEffect(() => {
@@ -174,6 +188,24 @@ export default function LedgerPage() {
       ? undefined
       : detail.holdings.find((holding) => holding.space_id === openSpace.id);
 
+  // §6.8's working, worked out here rather than in the panel: the screen reads
+  // the game, and `computeRent` is the same pure rule the rent route applies
+  // (§9 rule 4). The panel shows the amount and the basis; it does not compute
+  // either. `diceTotal` is only asked for on a utility, and `computeRent` says
+  // so when it is missing.
+  const rentDiceTotal =
+    rentDice !== null && rentDice.spaceId === openSpace?.id
+      ? rentDice.total
+      : null;
+  const rentPreview =
+    openSpace === undefined
+      ? null
+      : computeRent({
+          space: openSpace,
+          holdings: detail.holdings,
+          diceTotal: rentDiceTotal,
+        });
+
   async function buy(space: BoardSpaceRow, holding: HoldingWithSpace, playerId: string) {
     if (busy !== null) return;
     setBusy("buy");
@@ -190,6 +222,7 @@ export default function LedgerPage() {
       // sentence cannot disagree with what the ledger recorded.
       setOutcome({
         spaceId: space.id,
+        flow: "holding",
         failure: null,
         status: `${buyer} bought ${space.name} for ${formatMoney(
           result.transaction.amount,
@@ -202,7 +235,12 @@ export default function LedgerPage() {
       // is no window in which the old, unowned holding is pressable again.
       setAttempt((count) => count + 1);
     } catch (error) {
-      setOutcome({ spaceId: space.id, failure: messageFor(error), status: null });
+      setOutcome({
+        spaceId: space.id,
+        flow: "holding",
+        failure: messageFor(error),
+        status: null,
+      });
       setBusy(null);
     }
   }
@@ -234,6 +272,7 @@ export default function LedgerPage() {
       const owner = playerNames[holding.owner_player_id ?? ""] ?? "The owner";
       setOutcome({
         spaceId: space.id,
+        flow: "holding",
         failure: null,
         status: actionSentence(
           action,
@@ -250,6 +289,7 @@ export default function LedgerPage() {
       if (error instanceof ApiError && error.code === "conflict") {
         setOutcome({
           spaceId: space.id,
+          flow: "holding",
           failure:
             "Someone changed this space — the ledger has been re-read. Check it and try again.",
           status: null,
@@ -259,7 +299,74 @@ export default function LedgerPage() {
         return;
       }
 
-      setOutcome({ spaceId: space.id, failure: messageFor(error), status: null });
+      setOutcome({
+        spaceId: space.id,
+        flow: "holding",
+        failure: messageFor(error),
+        status: null,
+      });
+      setBusy(null);
+    }
+  }
+
+  /**
+   * §2 step 12 and §6.8: charge rent on the open space.
+   *
+   * The holding id is the one this screen read, and the payer, dice total and
+   * idempotency key are the confirmation's. **No amount crosses this boundary**:
+   * §9 rule 4 says the route works the rent out from the board and the holdings,
+   * and §8's `RentResult` is what the sentence prints — the figure the banker
+   * read before confirming is `lib/rent.ts`'s working, and the ledger records the
+   * server's.
+   *
+   * A `422`/`409` shows the server's own sentence and leaves the flow open so
+   * the banker can read it and try again; the confirmation's idempotency key is
+   * kept, so a retry cannot write a second row. On success the game is re-read,
+   * and `busy` stays set until that read lands.
+   */
+  async function charge(
+    space: BoardSpaceRow,
+    holding: HoldingWithSpace,
+    confirmed: RentCharge,
+  ) {
+    if (busy !== null) return;
+    setBusy("rent");
+    setOutcome(null);
+
+    const body: RentRequest = {
+      holdingId: holding.id,
+      payerPlayerId: confirmed.payerPlayerId,
+      ...(confirmed.diceTotal === undefined ? {} : { diceTotal: confirmed.diceTotal }),
+      idempotencyKey: confirmed.idempotencyKey,
+    };
+
+    try {
+      const result = await callApi<RentResult>(`/api/games/${detail.game.id}/rent`, {
+        method: "POST",
+        body,
+      });
+
+      const payer = playerNames[confirmed.payerPlayerId] ?? "The payer";
+      const owner = playerNames[holding.owner_player_id ?? ""] ?? "the owner";
+      setOutcome({
+        spaceId: space.id,
+        flow: "rent",
+        failure: null,
+        status: `${payer} paid ${owner} ${formatMoney(
+          result.rent,
+          detail.game.currency_symbol,
+        )} rent for ${space.name}.`,
+      });
+
+      // The balance moved and the rent is in the ledger now: read them back.
+      setAttempt((count) => count + 1);
+    } catch (error) {
+      setOutcome({
+        spaceId: space.id,
+        flow: "rent",
+        failure: messageFor(error),
+        status: null,
+      });
       setBusy(null);
     }
   }
@@ -282,25 +389,76 @@ export default function LedgerPage() {
       </div>
 
       {openSpace === undefined ? null : (
-        <HoldingDetail
-          key={openSpace.id}
-          space={openSpace}
-          holding={openHolding}
-          holdings={detail.holdings}
-          players={detail.players}
-          gameStatus={detail.game.status}
-          currencySymbol={detail.game.currency_symbol}
-          closeHref={`/games/${detail.game.id}/ledger`}
-          busy={busy}
-          failure={outcome?.spaceId === openSpace.id ? outcome.failure : null}
-          status={outcome?.spaceId === openSpace.id ? outcome.status : null}
-          onBuy={(playerId) => {
-            if (openHolding !== undefined) void buy(openSpace, openHolding, playerId);
-          }}
-          onAct={(action) => {
-            if (openHolding !== undefined) void act(openSpace, openHolding, action);
-          }}
-        />
+        <div className="flex flex-col gap-4">
+          <HoldingDetail
+            key={openSpace.id}
+            space={openSpace}
+            holding={openHolding}
+            holdings={detail.holdings}
+            players={detail.players}
+            gameStatus={detail.game.status}
+            currencySymbol={detail.game.currency_symbol}
+            closeHref={`/games/${detail.game.id}/ledger`}
+            // Rent is not one of the detail's controls. While a rent charge is
+            // out, that panel's letters are inert (every handler below checks
+            // `busy`), and its own buttons are re-enabled when the read lands.
+            busy={busy === "rent" ? null : busy}
+            failure={
+              outcome?.spaceId === openSpace.id && outcome.flow === "holding"
+                ? outcome.failure
+                : null
+            }
+            status={
+              outcome?.spaceId === openSpace.id && outcome.flow === "holding"
+                ? outcome.status
+                : null
+            }
+            onBuy={(playerId) => {
+              if (openHolding !== undefined) void buy(openSpace, openHolding, playerId);
+            }}
+            onAct={(action) => {
+              if (openHolding !== undefined) void act(openSpace, openHolding, action);
+            }}
+          />
+
+          {openSpace.price === null ? null : (
+            <ChargeRent
+              key={`rent-${openSpace.id}`}
+              space={openSpace}
+              holding={openHolding}
+              players={detail.players}
+              gameStatus={detail.game.status}
+              currencySymbol={detail.game.currency_symbol}
+              diceTotal={rentDiceTotal}
+              onDiceTotalChange={(total) =>
+                setRentDice({ spaceId: openSpace.id, total })
+              }
+              rent={rentPreview?.allowed ? rentPreview.rent : null}
+              working={rentPreview?.allowed ? rentPreview.working : null}
+              refusal={
+                rentPreview !== null && !rentPreview.allowed
+                  ? rentPreview.message
+                  : null
+              }
+              busy={busy === "rent"}
+              failure={
+                outcome?.spaceId === openSpace.id && outcome.flow === "rent"
+                  ? outcome.failure
+                  : null
+              }
+              status={
+                outcome?.spaceId === openSpace.id && outcome.flow === "rent"
+                  ? outcome.status
+                  : null
+              }
+              onCharge={(confirmed) => {
+                if (openHolding !== undefined) {
+                  void charge(openSpace, openHolding, confirmed);
+                }
+              }}
+            />
+          )}
+        </div>
       )}
 
       <PropertyLedger
