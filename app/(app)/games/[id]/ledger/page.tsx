@@ -388,6 +388,12 @@ export default function LedgerPage() {
         </Button>
       </div>
 
+      {detail.game.status === "ended" ? (
+        <Panel className="p-4 text-sm text-text-dim">
+          This game has ended. The ledger is readable; nothing can change.
+        </Panel>
+      ) : null}
+
       {openSpace === undefined ? null : (
         <div className="flex flex-col gap-4">
           <HoldingDetail

@@ -110,6 +110,28 @@ export default function BankPage() {
     );
   }
 
+  // §2 step 17 / §9 rule 21: an ended game is frozen. A direct URL to the unit
+  // gets the frozen message instead of the keypad, because there is no write
+  // this screen may make. The ledger stays readable.
+  if (screen.game.game.status !== "active") {
+    const ended = screen.game.game.status === "ended";
+
+    return (
+      <section className="mx-auto w-full max-w-2xl">
+        <Panel className="flex flex-col items-start gap-3 p-6">
+          <p className="text-sm text-text">
+            {ended
+              ? "This game has ended, so the banking unit is closed. The ledger stays readable in History."
+              : "This game has not started yet, so the banking unit is closed."}
+          </p>
+          <Button asChild variant="outline">
+            <Link href={`/games/${screen.game.game.id}`}>Back to the table</Link>
+          </Button>
+        </Panel>
+      </section>
+    );
+  }
+
   return <Unit game={screen.game} onChanged={reload} />;
 }
 
