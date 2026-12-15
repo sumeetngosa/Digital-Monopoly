@@ -667,7 +667,7 @@ describe("changes on an owned space (§2 steps 13–14)", () => {
 
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
-      "Someone changed this space — the ledger has been re-read. Check it and try again.",
+      "That space changed while you were looking.",
     );
     // One press, one request: the refusal is not retried behind the banker.
     expect(calls).toHaveLength(1);

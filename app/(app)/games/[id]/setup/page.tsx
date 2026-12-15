@@ -2,17 +2,19 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, callApi } from "@/components/api-client";
 import {
   PlayerColourPicker,
   colourValue,
   type PlayerColourToken,
 } from "@/components/player-colour-picker";
+import { PlayerEditor } from "@/components/player-editor";
+import { ScreenHeading } from "@/components/screen-heading";
 import { TokenPicker, type PlayerToken } from "@/components/token-picker";
-import { StartingBalanceField } from "@/components/starting-balance-field";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
+import { GAME_MESSAGES } from "@/lib/games";
 import type { GameDetail } from "@/lib/types";
 
 /** §6.3, §7: a name is at most 24 characters. */
@@ -72,7 +74,8 @@ export default function SetupPage() {
 
   if (screen.state === "loading") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
+        <ScreenHeading title="Setup" backHref="/games" backLabel="Back to games" />
         <Panel className="p-6 text-sm text-text-dim">Loading the table…</Panel>
       </section>
     );
@@ -80,7 +83,8 @@ export default function SetupPage() {
 
   if (screen.state === "failed") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
+        <ScreenHeading title="Setup" backHref="/games" backLabel="Back to games" />
         <Panel className="flex flex-col items-start gap-3 p-6">
           <p role="alert" className="text-sm text-lcd-alert">
             {screen.message}
@@ -120,6 +124,9 @@ function Setup({
   const [colour, setColour] = useState<PlayerColourToken | null>(null);
   const [busy, setBusy] = useState<"add" | "start" | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  // One write at a time, closed on the same tick: a second tap that lands
+  // before React has re-rendered must not add twice or start twice.
+  const writeInFlight = useRef(false);
 
   const trimmedName = name.trim();
   const takenTokens = players.map((player) => player.token);
@@ -138,7 +145,9 @@ function Setup({
     if (started) return "The game has already started, so the table is fixed.";
     if (tableFull) return "The board has eight tokens.";
     if (trimmedName.length === 0) return "Give the player a name.";
-    if (duplicate) return "Another player at this table already has that name.";
+    // §7's unique name, in the route's own words (lib/games.ts) rather than a
+    // second sentence invented here.
+    if (duplicate) return GAME_MESSAGES.playerNameTaken;
     if (token === null) return "Choose a token.";
     if (colour === null) return "Choose a colour.";
     if (colourValue(colour) === null) return "The colours have not loaded yet.";
@@ -147,15 +156,28 @@ function Setup({
 
   const addBlocked = addBlockedBecause();
 
+  /**
+   * Why **Start game** cannot be pressed. The button used to go quietly
+   * disabled; CLAUDE.md asks for the reason in words beside it.
+   */
+  function startBlockedBecause(): string | null {
+    if (started) return "The game has already started.";
+    if (players.length === 0) return "Add at least one player first.";
+    return null;
+  }
+
+  const startBlocked = startBlockedBecause();
+
   async function addPlayer() {
     // The disabled attribute is the visible guard; this is the one that holds
     // when a second tap lands before React has re-rendered.
-    if (busy !== null) return;
+    if (writeInFlight.current || busy !== null) return;
     if (addBlocked !== null || token === null || colour === null) return;
 
     const hex = colourValue(colour);
     if (hex === null) return;
 
+    writeInFlight.current = true;
     setBusy("add");
     setFailure(null);
     try {
@@ -171,12 +193,14 @@ function Setup({
       setFailure(messageFor(error));
     } finally {
       setBusy(null);
+      writeInFlight.current = false;
     }
   }
 
   async function startGame() {
-    if (busy !== null) return;
+    if (writeInFlight.current || busy !== null) return;
 
+    writeInFlight.current = true;
     setBusy("start");
     setFailure(null);
     try {
@@ -188,6 +212,7 @@ function Setup({
     } catch (error) {
       setFailure(messageFor(error));
       setBusy(null);
+      writeInFlight.current = false;
     }
   }
 
@@ -201,15 +226,22 @@ function Setup({
             {players.length} of {TABLE_SIZE} seats
           </span>
         </div>
-        <Button
-          type="button"
-          size="key"
-          variant="pay-in"
-          disabled={busy !== null || players.length === 0 || started}
-          onClick={() => void startGame()}
-        >
-          {busy === "start" ? "Starting…" : "Start game"}
-        </Button>
+        <div className="flex flex-col items-end gap-1">
+          <Button
+            type="button"
+            size="key"
+            variant="pay-in"
+            disabled={busy !== null || startBlocked !== null}
+            onClick={() => void startGame()}
+          >
+            {busy === "start" ? "Starting…" : "Start game"}
+          </Button>
+          {startBlocked !== null ? (
+            <span role="status" className="text-xs text-text-dim">
+              {startBlocked}
+            </span>
+          ) : null}
+        </div>
       </div>
 
       {failure !== null ? (
@@ -271,31 +303,15 @@ function Setup({
         <ul className="flex flex-col gap-3">
           {players.map((player) => (
             <li key={player.id}>
-              <Panel className="flex flex-wrap items-center justify-between gap-3 p-4">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span
-                    aria-hidden="true"
-                    className="size-4 shrink-0 rounded-key border border-unit-edge"
-                    style={{ backgroundColor: player.colour }}
-                  />
-                  <span className="flex min-w-0 flex-col gap-1">
-                    <span className="truncate font-sans text-sm font-medium text-text">
-                      {player.name}
-                    </span>
-                    <span className="text-xs text-text-dim">{player.token}</span>
-                  </span>
-                </div>
-                <StartingBalanceField
-                  // Keyed on the stored balance so a reload after a save shows
-                  // the server's number rather than the one that was typed.
-                  key={`${player.id}-${player.starting_balance}`}
-                  playerId={player.id}
-                  amount={player.starting_balance}
-                  currencySymbol={game.game.currency_symbol}
-                  disabled={started}
-                  onSaved={onReload}
-                />
-              </Panel>
+              <PlayerEditor
+                player={player}
+                gameStatus={game.game.status}
+                otherNames={players
+                  .filter((candidate) => candidate.id !== player.id)
+                  .map((candidate) => candidate.name)}
+                currencySymbol={game.game.currency_symbol}
+                onChanged={onReload}
+              />
             </li>
           ))}
         </ul>

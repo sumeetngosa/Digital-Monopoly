@@ -47,6 +47,12 @@ function CardSlot({
       )}
       {...props}
     >
+      {players.length === 0 ? (
+        // An empty strip is a blank state, not a design: say why it is empty.
+        <p role="status" className="px-1 py-3 text-sm text-text-dim">
+          Nobody is at the table yet.
+        </p>
+      ) : null}
       {players.map(({ id, ...player }) => (
         <PlayerCard
           key={id}

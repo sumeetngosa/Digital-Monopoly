@@ -130,6 +130,13 @@ describe("the card slot", () => {
     expect(screen.getByText("Bob")).toBeDefined();
   });
 
+  it("says the table is empty rather than leaving a blank strip", () => {
+    render(<CardSlot players={[]} currencySymbol={SYMBOL} onInsert={vi.fn()} />);
+
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByRole("status").textContent).toBe("Nobody is at the table yet.");
+  });
+
   it("marks the inserted card and no other", () => {
     render(
       <CardSlot

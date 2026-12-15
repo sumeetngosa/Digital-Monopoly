@@ -8,6 +8,7 @@ import { BankruptDialog } from "@/components/bankrupt-dialog";
 import { CardSlot } from "@/components/card-slot";
 import { EndGameDialog } from "@/components/end-game-dialog";
 import { PropertyLedger } from "@/components/property-ledger";
+import { ScreenHeading } from "@/components/screen-heading";
 import { UndoButton } from "@/components/undo-button";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
@@ -119,7 +120,8 @@ export default function TablePage() {
 
   if (screen.state === "loading") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
+        <ScreenHeading title="The table" backHref="/games" backLabel="Back to games" />
         <Panel className="p-6 text-sm text-text-dim">Loading the table…</Panel>
       </section>
     );
@@ -127,7 +129,8 @@ export default function TablePage() {
 
   if (screen.state === "failed") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
+        <ScreenHeading title="The table" backHref="/games" backLabel="Back to games" />
         <Panel className="flex flex-col items-start gap-3 p-6">
           <p role="alert" className="text-sm text-lcd-alert">
             {screen.message}

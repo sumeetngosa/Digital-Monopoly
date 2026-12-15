@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, callApi } from "@/components/api-client";
 import { ChargeRent, type RentCharge } from "@/components/charge-rent";
 import { HoldingDetail } from "@/components/holding-detail";
 import { PropertyLedger } from "@/components/property-ledger";
+import { ScreenHeading } from "@/components/screen-heading";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
 import { formatMoney } from "@/lib/money";
@@ -82,6 +83,9 @@ export default function LedgerPage() {
   // One write at a time. The value is what is in flight, so only that button
   // says "Working…" and every other control is disabled.
   const [busy, setBusy] = useState<"buy" | HoldingAction | "rent" | null>(null);
+  // One write at a time, and a same-tick second tap is stopped here before the
+  // state guard has re-rendered.
+  const writeInFlight = useRef(false);
   // A write's sentence belongs to the space it was about, so it carries that
   // space's id: opening another space starts with a clean panel, and the last
   // answer never appears under the wrong space. It also says which panel asked,
@@ -146,7 +150,12 @@ export default function LedgerPage() {
 
   if (screen.state === "loading") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-5">
+        <ScreenHeading
+          title="The property ledger"
+          backHref={`/games/${id}`}
+          backLabel="Back to the table"
+        />
         <Panel className="p-6 text-sm text-text-dim">Loading the ledger…</Panel>
       </section>
     );
@@ -154,7 +163,12 @@ export default function LedgerPage() {
 
   if (screen.state === "failed") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-5">
+        <ScreenHeading
+          title="The property ledger"
+          backHref={`/games/${id}`}
+          backLabel="Back to the table"
+        />
         <Panel className="flex flex-col items-start gap-3 p-6">
           <p role="alert" className="text-sm text-lcd-alert">
             {screen.message}
@@ -207,7 +221,8 @@ export default function LedgerPage() {
         });
 
   async function buy(space: BoardSpaceRow, holding: HoldingWithSpace, playerId: string) {
-    if (busy !== null) return;
+    if (writeInFlight.current || busy !== null) return;
+    writeInFlight.current = true;
     setBusy("buy");
     setOutcome(null);
 
@@ -242,6 +257,8 @@ export default function LedgerPage() {
         status: null,
       });
       setBusy(null);
+    } finally {
+      writeInFlight.current = false;
     }
   }
 
@@ -257,7 +274,8 @@ export default function LedgerPage() {
    * A `422` is a rule refusal and shows the server's own sentence.
    */
   async function act(space: BoardSpaceRow, holding: HoldingWithSpace, action: HoldingAction) {
-    if (busy !== null) return;
+    if (writeInFlight.current || busy !== null) return;
+    writeInFlight.current = true;
     setBusy(action);
     setOutcome(null);
 
@@ -287,14 +305,14 @@ export default function LedgerPage() {
       setAttempt((count) => count + 1);
     } catch (error) {
       if (error instanceof ApiError && error.code === "conflict") {
+        // The server's own sentence says the space changed and what to do; the
+        // screen re-reads so the next press carries the version the server has.
         setOutcome({
           spaceId: space.id,
           flow: "holding",
-          failure:
-            "Someone changed this space — the ledger has been re-read. Check it and try again.",
+          failure: messageFor(error),
           status: null,
         });
-        // Re-read rather than retry blindly; `busy` clears when the read lands.
         setAttempt((count) => count + 1);
         return;
       }
@@ -306,6 +324,8 @@ export default function LedgerPage() {
         status: null,
       });
       setBusy(null);
+    } finally {
+      writeInFlight.current = false;
     }
   }
 
@@ -329,7 +349,8 @@ export default function LedgerPage() {
     holding: HoldingWithSpace,
     confirmed: RentCharge,
   ) {
-    if (busy !== null) return;
+    if (writeInFlight.current || busy !== null) return;
+    writeInFlight.current = true;
     setBusy("rent");
     setOutcome(null);
 
@@ -368,6 +389,8 @@ export default function LedgerPage() {
         status: null,
       });
       setBusy(null);
+    } finally {
+      writeInFlight.current = false;
     }
   }
 

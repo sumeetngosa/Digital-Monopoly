@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ApiError, callApi } from "@/components/api-client";
 import { formatMoney, parseMoney } from "@/lib/money";
+import { GAME_MESSAGES } from "@/lib/games";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -41,6 +42,9 @@ export function StartingBalanceField({
   const [text, setText] = useState(() => formatMoney(amount, currencySymbol));
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // Same-tick double tap: the disabled attribute catches the next render, this
+  // catches the two taps inside this one.
+  const inFlight = useRef(false);
 
   const parsed = parseMoney(text);
 
@@ -56,8 +60,9 @@ export function StartingBalanceField({
   const blocked = blockedBecause();
 
   async function save() {
-    if (busy || disabled || parsed === null || blocked !== null) return;
+    if (inFlight.current || busy || disabled || parsed === null || blocked !== null) return;
 
+    inFlight.current = true;
     setBusy(true);
     setFailure(null);
     try {
@@ -69,6 +74,7 @@ export function StartingBalanceField({
     } catch (error) {
       setFailure(error instanceof ApiError ? error.message : "The balance was not saved.");
       setBusy(false);
+      inFlight.current = false;
     }
   }
 
@@ -111,6 +117,12 @@ export function StartingBalanceField({
       {failure === null && blocked !== null ? (
         <p role="status" className="text-xs text-text-dim">
           {blocked}
+        </p>
+      ) : null}
+
+      {failure === null && disabled ? (
+        <p role="status" className="text-xs text-text-dim">
+          {GAME_MESSAGES.startingBalanceOnlyInSetup}
         </p>
       ) : null}
     </div>

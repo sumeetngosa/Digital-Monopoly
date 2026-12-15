@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
 import { useDialogFocus } from "@/components/use-dialog-focus";
@@ -49,6 +49,14 @@ export function EndGameDialog({
   onConfirm,
 }: EndGameDialogProps) {
   const [winnerId, setWinnerId] = useState<string | null>(null);
+  // A second tap that lands before the screen's `busy` prop re-renders must not
+  // send a second PATCH. Cleared when the screen says the write is done.
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    if (!busy) submitting.current = false;
+  }, [busy]);
+
   // §13: focus enters the dialog, Tab stays inside it, and closing returns focus
   // to the table's End game button. The first enabled control is picked, so a
   // first player who is out cannot leave focus behind the overlay.
@@ -58,6 +66,13 @@ export function EndGameDialog({
 
   const ended = gameStatus === "ended";
   const canConfirm = !ended && !busy && winnerId !== null;
+
+  function confirm() {
+    if (busy || submitting.current || winnerId === null || ended) return;
+
+    submitting.current = true;
+    onConfirm(winnerId);
+  }
 
   function close() {
     if (busy) return;
@@ -137,9 +152,7 @@ export function EndGameDialog({
               variant="pay-bank"
               size="key"
               disabled={!canConfirm}
-              onClick={() => {
-                if (winnerId !== null) onConfirm(winnerId);
-              }}
+              onClick={confirm}
             >
               {busy ? "Ending…" : "End the game"}
             </Button>

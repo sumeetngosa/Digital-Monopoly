@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, callApi } from "@/components/api-client";
+import { ScreenHeading } from "@/components/screen-heading";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
 import { CURRENCY_SYMBOLS, formatMoney } from "@/lib/money";
@@ -75,7 +76,8 @@ export default function NewGamePage() {
 
   if (screen.state === "loading") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
+        <ScreenHeading title="New game" backHref="/games" backLabel="Back to games" />
         <Panel className="p-6 text-sm text-text-dim">Loading the boards…</Panel>
       </section>
     );
@@ -83,7 +85,8 @@ export default function NewGamePage() {
 
   if (screen.state === "failed") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
+        <ScreenHeading title="New game" backHref="/games" backLabel="Back to games" />
         <Panel className="flex flex-col items-start gap-3 p-6">
           <p role="alert" className="text-sm text-lcd-alert">
             {screen.message}
@@ -105,6 +108,8 @@ function NewGameForm({ boards }: { boards: Boards }) {
   const [boardSet, setBoardSet] = useState<BoardSet | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // A second tap that lands before the re-render must not create a second game.
+  const inFlight = useRef(false);
 
   const trimmedName = name.trim();
 
@@ -118,8 +123,9 @@ function NewGameForm({ boards }: { boards: Boards }) {
   const blocked = blockedBecause();
 
   async function createGame() {
-    if (busy || blocked !== null || boardSet === null) return;
+    if (inFlight.current || busy || blocked !== null || boardSet === null) return;
 
+    inFlight.current = true;
     setBusy(true);
     setFailure(null);
     try {
@@ -132,6 +138,7 @@ function NewGameForm({ boards }: { boards: Boards }) {
     } catch (error) {
       setFailure(messageFor(error));
       setBusy(false);
+      inFlight.current = false;
     }
   }
 

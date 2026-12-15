@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { Ledger } from "@/components/ledger";
+import { RetryButton } from "@/components/retry-button";
+import { ScreenHeading } from "@/components/screen-heading";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
 import { createClient } from "@/lib/supabase/server";
@@ -39,14 +41,12 @@ export default async function HistoryPage({ params }: HistoryPageProps) {
 
   if (gameError !== null || game === null) {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-5">
+        <ScreenHeading title="History" backHref="/games" backLabel="Back to games" />
         <Panel className="flex flex-col items-start gap-3 p-6">
           <p role="alert" className="text-sm text-lcd-alert">
             That game is not here.
           </p>
-          <Button asChild variant="outline">
-            <Link href="/games">Back to games</Link>
-          </Button>
         </Panel>
       </section>
     );
@@ -71,14 +71,17 @@ export default async function HistoryPage({ params }: HistoryPageProps) {
 
   if (playersResult.error !== null || transactionsResult.error !== null) {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-5">
+        <ScreenHeading
+          title="History"
+          backHref={`/games/${game.id}`}
+          backLabel="Back to the table"
+        />
         <Panel className="flex flex-col items-start gap-3 p-6">
           <p role="alert" className="text-sm text-lcd-alert">
             The history could not be read. Try again.
           </p>
-          <Button asChild variant="outline">
-            <Link href={`/games/${game.id}/history`}>Try again</Link>
-          </Button>
+          <RetryButton />
         </Panel>
       </section>
     );
