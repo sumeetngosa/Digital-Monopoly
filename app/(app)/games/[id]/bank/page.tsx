@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, callApi } from "@/components/api-client";
 import { CardSlot } from "@/components/card-slot";
 import { Keypad, amountFrom } from "@/components/keypad";
 import { LcdDisplay } from "@/components/lcd-display";
+import { ScreenHeading } from "@/components/screen-heading";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
 import { formatMoney } from "@/lib/money";
@@ -89,7 +90,12 @@ export default function BankPage() {
 
   if (screen.state === "loading") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
+        <ScreenHeading
+          title="The bank"
+          backHref={`/games/${id}`}
+          backLabel="Back to the table"
+        />
         <Panel className="p-6 text-sm text-text-dim">Loading the unit…</Panel>
       </section>
     );
@@ -97,7 +103,12 @@ export default function BankPage() {
 
   if (screen.state === "failed") {
     return (
-      <section className="mx-auto w-full max-w-2xl">
+      <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
+        <ScreenHeading
+          title="The bank"
+          backHref={`/games/${id}`}
+          backLabel="Back to the table"
+        />
         <Panel className="flex flex-col items-start gap-3 p-6">
           <p role="alert" className="text-sm text-lcd-alert">
             {screen.message}
@@ -155,6 +166,9 @@ function Unit({ game, onChanged }: { game: GameDetail; onChanged: () => void }) 
   // moment the intent changes. §9 requires the key; this is what makes it mean
   // something rather than being a fresh string every time.
   const [pendingKey, setPendingKey] = useState<string | null>(null);
+  // A second tap inside the same tick, before `busy` has re-rendered, must not
+  // send a second write. The key already makes it one row; this stops the call.
+  const inFlight = useRef(false);
 
   const inserted = players.find((player) => player.id === insertedId) ?? null;
   const payee = players.find((player) => player.id === payeeId) ?? null;
@@ -242,9 +256,10 @@ function Unit({ game, onChanged }: { game: GameDetail; onChanged: () => void }) 
   }
 
   async function send(write: Write) {
-    if (busy !== null) return;
+    if (inFlight.current || busy !== null) return;
 
     const key = pendingKey ?? crypto.randomUUID();
+    inFlight.current = true;
     setPendingKey(key);
     setBusy(write);
     setFailure(null);
@@ -316,6 +331,7 @@ function Unit({ game, onChanged }: { game: GameDetail; onChanged: () => void }) 
       setFailure(messageFor(error));
     } finally {
       setBusy(null);
+      inFlight.current = false;
     }
   }
 

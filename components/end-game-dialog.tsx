@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
 import type { GameStatus, PlayerCard } from "@/lib/types";
@@ -48,11 +48,25 @@ export function EndGameDialog({
   onConfirm,
 }: EndGameDialogProps) {
   const [winnerId, setWinnerId] = useState<string | null>(null);
+  // A second tap that lands before the screen's `busy` prop re-renders must not
+  // send a second PATCH. Cleared when the screen says the write is done.
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    if (!busy) submitting.current = false;
+  }, [busy]);
 
   if (!open) return null;
 
   const ended = gameStatus === "ended";
   const canConfirm = !ended && !busy && winnerId !== null;
+
+  function confirm() {
+    if (busy || submitting.current || winnerId === null || ended) return;
+
+    submitting.current = true;
+    onConfirm(winnerId);
+  }
 
   function close() {
     if (busy) return;
@@ -131,9 +145,7 @@ export function EndGameDialog({
               variant="pay-bank"
               size="key"
               disabled={!canConfirm}
-              onClick={() => {
-                if (winnerId !== null) onConfirm(winnerId);
-              }}
+              onClick={confirm}
             >
               {busy ? "Ending…" : "End the game"}
             </Button>

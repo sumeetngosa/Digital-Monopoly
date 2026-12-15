@@ -172,7 +172,7 @@ describe("the Setup screen", () => {
     const name = await screen.findByLabelText("Name");
     fireEvent.change(name, { target: { value: "Alice" } });
 
-    expect(screen.getByText("Another player at this table already has that name.")).toBeDefined();
+    expect(screen.getByText("Somebody at this table is already called that.")).toBeDefined();
     expect(screen.getByRole("button", { name: "Add player" })).toHaveProperty("disabled", true);
   });
 
@@ -406,5 +406,213 @@ describe("the starting balance", () => {
       true,
     );
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+});
+
+/** The §8 envelope for a Setup read with these players. */
+function setupDetail(players: ReturnType<typeof player>[], status = "setup") {
+  return { game: game({ status }), players, holdings: [], transactions: [] };
+}
+
+describe("editing and removing a player (§6.3, P6P-T02's states)", () => {
+  function editorNameInput(): HTMLInputElement {
+    const inputs = screen.getAllByLabelText("Name") as HTMLInputElement[];
+    const value = inputs.find((input) => input.value === "Alice");
+    if (!value) throw new Error("the editor's name input is missing");
+    return value;
+  }
+
+  it("renames and recolours through §8's PATCH", async () => {
+    const calls = stubFetch((url, init) => {
+      if (init?.method === "PATCH" && url.startsWith("/api/players/")) {
+        return jsonResponse({ data: player("Alicia", "top hat") });
+      }
+      return jsonResponse({ data: setupDetail([player("Alice", "top hat")]) });
+    });
+    render(<SetupPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Alice" }));
+    fireEvent.change(editorNameInput(), { target: { value: "Alicia" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      const patch = calls.find(
+        (call) => call.init?.method === "PATCH" && call.url === "/api/players/player-Alice",
+      );
+      expect(JSON.parse(String(patch?.init?.body))).toEqual({
+        name: "Alicia",
+        colour: "#123456",
+      });
+    });
+  });
+
+  it("says nothing has changed, and keeps Save disabled", async () => {
+    stubFetch(() => jsonResponse({ data: setupDetail([player("Alice", "top hat")]) }));
+    render(<SetupPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Alice" }));
+
+    expect(screen.getByText("Nothing has changed.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty("disabled", true);
+  });
+
+  it("refuses a duplicate name with §6.3's reason before sending it", async () => {
+    const calls = stubFetch(() =>
+      jsonResponse({
+        data: setupDetail([player("Alice", "top hat"), player("Bob", "thimble")]),
+      }),
+    );
+    render(<SetupPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Alice" }));
+    fireEvent.change(editorNameInput(), { target: { value: "Bob" } });
+
+    expect(screen.getByText("Somebody at this table is already called that.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty("disabled", true);
+    expect(calls.some((call) => call.init?.method === "PATCH")).toBe(false);
+  });
+
+  it("prints the server's own sentence when the edit is refused, and leaves Save usable", async () => {
+    stubFetch((url, init) => {
+      if (init?.method === "PATCH") {
+        return jsonResponse(
+          { error: { code: "conflict", message: "Somebody at this table is already called that." } },
+          false,
+          409,
+        );
+      }
+      return jsonResponse({ data: setupDetail([player("Alice", "top hat")]) });
+    });
+    render(<SetupPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Alice" }));
+    fireEvent.change(editorNameInput(), { target: { value: "Alicia" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Somebody at this table is already called that.",
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+  });
+
+  it("removes a player through DELETE, with its loading state", async () => {
+    const pending: { release: ((value: Response) => void) | undefined } = { release: undefined };
+    const calls = stubFetch((url, init) => {
+      if (init?.method === "DELETE") {
+        return new Promise<Response>((resolve) => {
+          pending.release = resolve;
+        });
+      }
+      return jsonResponse({ data: setupDetail([player("Alice", "top hat")]) });
+    });
+    render(<SetupPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Alice" }));
+    expect(screen.getByText(/They will no longer be at the table/)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    // The loading state is on the button, and a second tap cannot delete twice.
+    expect(screen.getByRole("button", { name: "Removing…" })).toHaveProperty("disabled", true);
+
+    pending.release?.(jsonResponse(null, true, 204) as unknown as Response);
+    await waitFor(() => {
+      expect(
+        calls.filter((call) => call.init?.method === "DELETE" && call.url === "/api/players/player-Alice"),
+      ).toHaveLength(1);
+    });
+  });
+
+  it("prints the server's sentence when a player with history cannot be removed", async () => {
+    stubFetch((url, init) => {
+      if (init?.method === "DELETE") {
+        return jsonResponse(
+          {
+            error: {
+              code: "conflict",
+              message: "That player has a ledger, so they cannot be removed. The ledger is the record.",
+            },
+          },
+          false,
+          409,
+        );
+      }
+      return jsonResponse({ data: setupDetail([player("Alice", "top hat")]) });
+    });
+    render(<SetupPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Alice" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "That player has a ledger, so they cannot be removed. The ledger is the record.",
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Remove" })).toHaveProperty("disabled", false),
+    );
+  });
+
+  it("disables Edit and Remove with the reason once the game has started", async () => {
+    stubFetch(() =>
+      jsonResponse({ data: setupDetail([player("Alice", "top hat")], "active") }),
+    );
+    render(<SetupPage />);
+
+    expect(await screen.findByRole("button", { name: "Edit Alice" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByRole("button", { name: "Remove Alice" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getAllByText("The game has already started, so the table is fixed.").length,
+    ).toBeGreaterThan(0);
+  });
+});
+
+describe("the disabled reasons P6P-T02 filled in", () => {
+  it("says why Start game is disabled before anyone is at the table", async () => {
+    stubFetch(() => jsonResponse({ data: setupDetail([]) }));
+    render(<SetupPage />);
+
+    expect(await screen.findByRole("button", { name: "Start game" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("Add at least one player first.")).toBeDefined();
+  });
+
+  it("sends one POST when Create game is tapped twice", async () => {
+    const pending: { release: ((value: Response) => void) | undefined } = { release: undefined };
+    const calls = stubFetch((url, init) => {
+      if (init?.method === "POST") {
+        return new Promise<Response>((resolve) => {
+          pending.release = resolve;
+        });
+      }
+      return jsonResponse({ data: [] });
+    });
+    render(<NewGamePage />);
+
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "A game" } });
+    fireEvent.click(screen.getByRole("radio", { name: /^US/ }));
+
+    const create = screen.getByRole("button", { name: "Create game" });
+    fireEvent.click(create);
+    fireEvent.click(create);
+
+    await waitFor(() => {
+      expect(calls.filter((call) => call.init?.method === "POST")).toHaveLength(1);
+    });
+
+    pending.release?.(jsonResponse({ data: game({ id: "new" }) }) as unknown as Response);
   });
 });
