@@ -197,10 +197,10 @@ export default function TablePage() {
       ) : null}
 
       {/*
-        §2 step 6: Bank opens the keypad. §2 step 17: once the game has ended the
-        unit is closed, and every write control is disabled with its reason
-        rather than hidden — Bank here, and the space detail and rent flow on
-        the ledger. History stays open because the ledger is still readable.
+        §2 step 6: Bank opens the keypad, History opens the full ledger.
+        §2 step 17: once the game has ended every write control is disabled with
+        its reason rather than hidden — Bank here, and the space detail and rent
+        flow on the ledger. History stays open because the ledger is readable.
       */}
       <div className="flex flex-wrap items-center gap-3">
         {ended ? (
@@ -216,17 +216,9 @@ export default function TablePage() {
           <span className="text-xs text-text-dim">This game has ended, so no money can move.</span>
         ) : null}
 
-        <Button type="button" variant="default" disabled>
-          History
+        <Button asChild variant="default">
+          <Link href={`/games/${detail.game.id}/history`}>History</Link>
         </Button>
-        {/*
-          History's screen is P5B-T03, in review in parallel. On `main` the
-          button is still a placeholder with this note; the merge of that PR
-          turns it into the link and removes the note.
-        */}
-        <span role="status" className="text-xs text-text-dim">
-          History opens the ledger screen in Phase 5.
-        </span>
 
         <Button
           type="button"
