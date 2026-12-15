@@ -55,7 +55,10 @@ export function TokenPicker({ value, onChange, taken = [], disabled = false }: T
               className={cn(
                 "flex min-h-11 items-center gap-2 rounded-key border px-3 py-1",
                 "focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-lcd-digit",
-                isTaken ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+                // A taken token is inert, not invisible: the darker surface
+                // marks it while its name and "taken" stay at the dim token's
+                // 6.09:1 instead of the 2.79:1 that 60 % opacity produced.
+                isTaken ? "cursor-not-allowed bg-unit-body" : "cursor-pointer",
                 chosen ? "border-lcd-digit" : "border-unit-edge"
               )}
             >

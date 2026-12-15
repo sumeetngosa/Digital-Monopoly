@@ -195,9 +195,11 @@
   }
   /* §13: every action is reachable by keyboard, with a visible focus ring. The
      ring is --lcd-digit, which is 13:1 against the unit body — it is meant to
-     be seen from across a table. */
+     be seen from across a table. The unlayered copy at the foot of this file is
+     what actually guarantees it; this one states the intent in the base layer. */
   :focus-visible {
-    @apply outline-2 outline-offset-2 outline-lcd-digit;
+    outline: 2px solid var(--lcd-digit);
+    outline-offset: 2px;
   }
 
   /* §13: the inserted card's 4 px lift is the app's only animation, and
@@ -214,4 +216,30 @@
       scroll-behavior: auto !important;
     }
   }
+}
+
+/* §13's focus ring, stated once more outside every `@layer`.
+
+   Tailwind v4's `outline-none` sets `--tw-outline-style: none`, and
+   `focus-visible:outline-2` only sets the width and reuses that variable — so
+   the ring computed to `outline-style: none` on every button, link and input
+   that carried `outline-none`, and a keyboard user saw no focus at all. An
+   unlayered rule outranks everything in a layer, which is what makes this one
+   stick through those utilities and through Clerk's layered stylesheet.
+
+   `outline-offset` is part of the shorthand override on purpose: the ring must
+   not sit on the control's own edge, or it disappears into a coloured key. */
+:focus-visible {
+  outline: 2px solid var(--lcd-digit);
+  outline-offset: 2px;
+}
+
+/* §13's 44 px target applies to Clerk's branding link too. Clerk draws it as a
+   48×14 anchor around a 14 px mark, and its element classes do not reach the
+   anchor itself (the `logoBox` class lands on the wrapper). An unlayered rule
+   outranks Clerk's `clerk` layer; the mark is not enlarged, only its hit area. */
+a[aria-label="Clerk logo"] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }

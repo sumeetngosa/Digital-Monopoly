@@ -82,7 +82,10 @@ export function StartingBalanceField({
           inputMode="decimal"
           onChange={(event) => setText(event.target.value)}
           className={cn(
-            "min-h-11 w-32 rounded-panel bg-lcd-bg px-3 text-right font-mono text-base tabular-nums text-lcd-digit",
+            // 40 units wide: the cap is 1,000,000.00, and at 32 the figure was
+            // wider than the field and clipped — a balance the banker cannot
+            // read in full is a balance they cannot check.
+            "min-h-11 w-40 rounded-panel bg-lcd-bg px-3 text-right font-mono text-base tabular-nums text-lcd-digit",
             "outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lcd-digit",
             disabled && "text-text-dim"
           )}

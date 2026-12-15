@@ -95,7 +95,10 @@ function KeypadKey({
         // §13: 4 px on keys, 56 px tall, and never below the 44 px tap target.
         "h-14 rounded-key border border-unit-edge bg-unit-panel font-mono text-xl text-text",
         "outline-none select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lcd-digit",
-        "hover:border-current disabled:pointer-events-none disabled:opacity-50",
+        // A disabled key keeps its surface and drops only its text to the dim
+        // token (5.12:1) rather than the whole button to 50 % opacity, which
+        // measured 4.59:1 and failed the "disabled states stay readable" rule.
+        "hover:border-current disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-unit-body disabled:text-text-dim",
         label.length > 1 && "text-sm"
       )}
     >

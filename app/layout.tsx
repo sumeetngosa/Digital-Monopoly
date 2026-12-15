@@ -67,11 +67,29 @@ type ClerkElementName = ElementNameOf<
  * - Clerk derives an input's border from its own neutral colour at 15% opacity.
  *   That is not a §13 token and it is barely visible on the panel, so the unit's
  *   edge goes on instead.
+ *
+ * **Every control is at least 44 px tall (§13).** Clerk's own defaults are
+ * shorter — its primary and social buttons measured 32 px and its inputs 34 px
+ * — and §13's tap target is not a preference. The heights are set here rather
+ * than on the sign-in page because Clerk draws every one of these controls, and
+ * a size that lives on one screen is a size the next Clerk component will not
+ * have. The inline actions and footer links are grown the same way, and the logo
+ * link gets a 44 px box around an unchanged 14 px logo so the brand is not
+ * enlarged to satisfy the rule.
  */
 const CLERK_ELEMENTS = {
   rootBox: "w-full",
   cardBox: "w-full",
-  formFieldInput: "border border-unit-edge",
+  formFieldInput: "border border-unit-edge min-h-11",
+  formButtonPrimary: "min-h-11",
+  formButtonReset: "min-h-11",
+  socialButtonsBlockButton: "min-h-11",
+  formFieldInputShowPasswordButton: "min-h-11 min-w-11",
+  formFieldAction: "inline-flex min-h-11 items-center",
+  footerActionLink: "inline-flex min-h-11 items-center",
+  identityPreviewEditButton: "min-h-11 min-w-11",
+  otpCodeFieldInput: "min-h-11",
+  logoBox: "inline-flex min-h-11 items-center",
 } satisfies Partial<Record<ClerkElementName, string>>;
 
 /**
