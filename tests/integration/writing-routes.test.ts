@@ -46,6 +46,7 @@ import { POST as collect } from "@/app/api/games/[id]/collect/route";
 import { POST as buyHolding } from "@/app/api/games/[id]/holdings/[holdingId]/route";
 import { POST as changeHolding } from "@/app/api/holdings/[id]/route";
 import { POST as chargeRent } from "@/app/api/games/[id]/rent/route";
+import { POST as reverseTransaction } from "@/app/api/transactions/[id]/reverse/route";
 
 const URL_BASE = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -1234,6 +1235,311 @@ describe("charging rent moves the board's own amount", () => {
   });
 });
 
+describe("a reversal is a linked opposite row, once, and a batch reverses whole", () => {
+  // A fresh game started through the real routes. Its ledger holds one two-sided
+  // payment and one collect, so a single reversal and a batch reversal are both
+  // exercised on rows the app itself wrote; the reverse calls go through the
+  // route and `reverse_transaction`.
+  let gameId = "";
+  let payerId = "";
+  let payeeId = "";
+  let thirdId = "";
+  let paymentId = "";
+  let reversalId = "";
+  let paymentKey = "";
+  let collectRowId = "";
+  let collectRowIds: string[] = [];
+  let collectKey = "";
+  let attempt = 0;
+
+  const nextKey = () => `integration-reverse-${Date.now()}-${attempt++}`;
+
+  type ReversePayload = {
+    data?: {
+      transactions: {
+        id: string;
+        kind: string;
+        amount: number;
+        from_player_id: string | null;
+        to_player_id: string | null;
+        holding_id: string | null;
+        batch_id: string | null;
+        reverses_transaction_id: string | null;
+      }[];
+      balances: { player_id: string; balance: number }[];
+    };
+    error?: { code: string; message: string };
+  };
+
+  async function reverseAs(transactionId: string, idempotencyKey: string) {
+    const response = await reverseTransaction(
+      json({ idempotencyKey }),
+      actionContext(transactionId),
+    );
+    const payload = (await response.json()) as ReversePayload;
+
+    return { status: response.status, payload };
+  }
+
+  beforeAll(async () => {
+    signInAs("user_a");
+
+    const created = await createGame(
+      json({ name: `Reversal night ${Date.now()}`, boardSet: "us" }),
+    );
+    expect(created.status).toBe(201);
+    gameId = ((await created.json()) as { data: { id: string } }).data.id;
+
+    const ids: string[] = [];
+
+    for (const [name, token] of [
+      ["Rev Payer", "dog"],
+      ["Rev Payee", "car"],
+      ["Rev Third", "hat"],
+    ] as const) {
+      const added = await addPlayer(
+        json({ name, token, colour: "#45C4C4" }),
+        context(gameId),
+      );
+      expect(added.status).toBe(201);
+      ids.push(((await added.json()) as { data: { id: string } }).data.id);
+    }
+
+    [payerId, payeeId, thirdId] = ids;
+
+    const started = await patchGame(json({ status: "active" }), context(gameId));
+    expect(started.status).toBe(200);
+  });
+
+  it("reverses one payment, both balances return, and the original stays", async () => {
+    signInAs("user_a");
+
+    const payerBefore = await balanceOf(payerId);
+    const payeeBefore = await balanceOf(payeeId);
+
+    paymentKey = nextKey();
+
+    const movement = await writeMovement(
+      json({
+        kind: "pay_player",
+        fromPlayerId: payerId,
+        toPlayerId: payeeId,
+        amount: 5000,
+        idempotencyKey: paymentKey,
+      }),
+      context(gameId),
+    );
+    expect(movement.status).toBe(201);
+
+    const moved = (await movement.json()) as {
+      data: { transactions: { id: string }[] };
+    };
+    paymentId = moved.data.transactions[0].id;
+
+    expect((await balanceOf(payerId))?.balance).toBe((payerBefore?.balance ?? 0) - 5000);
+    expect((await balanceOf(payeeId))?.balance).toBe((payeeBefore?.balance ?? 0) + 5000);
+
+    const key = nextKey();
+    const { status, payload } = await reverseAs(paymentId, key);
+
+    expect(status).toBe(200);
+
+    const rows = payload.data?.transactions ?? [];
+    expect(rows).toHaveLength(1);
+    // The exact opposite: the ends swap and the amount stays (§6.6).
+    expect(rows[0]).toMatchObject({
+      kind: "reversal",
+      amount: 5000,
+      from_player_id: payeeId,
+      to_player_id: payerId,
+      reverses_transaction_id: paymentId,
+    });
+    expect(rows[0].batch_id).not.toBeNull();
+
+    reversalId = rows[0].id;
+
+    // Both balances are back where they were.
+    expect((await balanceOf(payerId))?.balance).toBe(payerBefore?.balance);
+    expect((await balanceOf(payeeId))?.balance).toBe(payeeBefore?.balance);
+
+    // The original is untouched and still in the table; the reversal links to it.
+    const ledger = await ledgerOf(gameId);
+    const original = ledger.find((row) => row.id === paymentId);
+    expect(original).toMatchObject({
+      kind: "pay_player",
+      amount: 5000,
+      from_player_id: payerId,
+      to_player_id: payeeId,
+      reverses_transaction_id: null,
+    });
+
+    const reversal = ledger.find((row) => row.id === reversalId);
+    expect(reversal).toMatchObject({
+      kind: "reversal",
+      amount: 5000,
+      from_player_id: payeeId,
+      to_player_id: payerId,
+      reverses_transaction_id: paymentId,
+    });
+
+    // §6.6: a row is reversed once. Another key for the same row is a 409.
+    const before = await ledgerOf(gameId);
+    const again = await reverseAs(paymentId, nextKey());
+
+    expect(again.status).toBe(409);
+    expect(again.payload.error?.code).toBe("conflict");
+    expect(await ledgerOf(gameId)).toHaveLength(before.length);
+  });
+
+  it("refuses a reversal of a reversal", async () => {
+    signInAs("user_a");
+
+    const before = await ledgerOf(gameId);
+
+    const { status, payload } = await reverseAs(reversalId, nextKey());
+
+    expect(status).toBe(422);
+    expect(payload.error?.code).toBe("rule_refused");
+    expect(await ledgerOf(gameId)).toHaveLength(before.length);
+  });
+
+  it("reverses every row of a collect when one row is reversed", async () => {
+    signInAs("user_a");
+
+    const collectorBefore = await balanceOf(payeeId);
+    const payerBefore = await balanceOf(payerId);
+    const thirdBefore = await balanceOf(thirdId);
+
+    collectKey = nextKey();
+
+    const collected = await collect(
+      json({
+        collectorPlayerId: payeeId,
+        payers: [
+          { playerId: payerId, amount: 300 },
+          { playerId: thirdId, amount: 700 },
+        ],
+        idempotencyKey: collectKey,
+      }),
+      context(gameId),
+    );
+    expect(collected.status).toBe(200);
+
+    const batch = (await collected.json()) as {
+      data: {
+        transactions: {
+          id: string;
+          batch_id: string | null;
+          amount: number;
+          from_player_id: string | null;
+          to_player_id: string | null;
+        }[];
+      };
+    };
+    collectRowIds = batch.data.transactions.map((row) => row.id);
+    expect(collectRowIds).toHaveLength(2);
+    collectRowId = collectRowIds[0];
+    const collectBatch = batch.data.transactions[0].batch_id;
+    expect(collectBatch).not.toBeNull();
+
+    const originals = new Map(batch.data.transactions.map((row) => [row.id, row]));
+
+    const returnKey = nextKey();
+    const { status, payload } = await reverseAs(collectRowId, returnKey);
+
+    expect(status).toBe(200);
+
+    const rows = payload.data?.transactions ?? [];
+    // One reversal per row of the batch, all in one new batch (§6.6).
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((row) => row.batch_id)).size).toBe(1);
+    expect(rows.map((row) => row.reverses_transaction_id).sort()).toEqual(
+      [...collectRowIds].sort(),
+    );
+
+    for (const row of rows) {
+      const original = originals.get(row.reverses_transaction_id ?? "");
+
+      expect(original).toBeDefined();
+      if (!original) throw new Error("the reversal names a row not in the collect");
+
+      expect(row.kind).toBe("reversal");
+      expect(row.amount).toBe(original.amount);
+      // The ends swap: the collector pays each payer back.
+      expect(row.from_player_id).toBe(original.to_player_id);
+      expect(row.to_player_id).toBe(original.from_player_id);
+    }
+
+    expect((await balanceOf(payeeId))?.balance).toBe(collectorBefore?.balance);
+    expect((await balanceOf(payerId))?.balance).toBe(payerBefore?.balance);
+    expect((await balanceOf(thirdId))?.balance).toBe(thirdBefore?.balance);
+
+    // The collect rows themselves are untouched.
+    const ledger = await ledgerOf(gameId);
+    const collects = ledger.filter((row) => row.batch_id === collectBatch);
+    expect(collects).toHaveLength(2);
+    for (const row of collects) {
+      expect(row.kind).toBe("collect");
+      expect(row.reverses_transaction_id).toBeNull();
+    }
+
+    // A replay of exactly this reversal writes nothing again.
+    const beforeReplay = await ledgerOf(gameId);
+    const replay = await reverseAs(collectRowId, returnKey);
+
+    expect(replay.status).toBe(200);
+    expect(replay.payload.data?.transactions).toHaveLength(2);
+    expect(await ledgerOf(gameId)).toHaveLength(beforeReplay.length);
+  });
+
+  it("answers 404 to a banker who does not host the game", async () => {
+    signInAs("user_b");
+
+    const before = await ledgerOf(gameId);
+    const { status, payload } = await reverseAs(paymentId, nextKey());
+
+    expect(status).toBe(404);
+    expect(payload.error?.code).toBe("not_found");
+    expect(await ledgerOf(gameId)).toHaveLength(before.length);
+
+    signInAs("user_a");
+  });
+
+  it("refuses a reversal on an ended game", async () => {
+    signInAs("user_a");
+
+    // A row that has not been reversed, so only the game's state can refuse it.
+    const movement = await writeMovement(
+      json({
+        kind: "pay_bank",
+        fromPlayerId: thirdId,
+        amount: 100,
+        idempotencyKey: nextKey(),
+      }),
+      context(gameId),
+    );
+    expect(movement.status).toBe(201);
+
+    const moved = (await movement.json()) as {
+      data: { transactions: { id: string }[] };
+    };
+    const freshRow = moved.data.transactions[0].id;
+
+    const ended = await patchGame(
+      json({ status: "ended", winnerPlayerId: payerId }),
+      context(gameId),
+    );
+    expect(ended.status).toBe(200);
+
+    const before = await ledgerOf(gameId);
+    const { status, payload } = await reverseAs(freshRow, nextKey());
+
+    expect(status).toBe(409);
+    expect(payload.error?.code).toBe("conflict");
+    expect(await ledgerOf(gameId)).toHaveLength(before.length);
+  });
+});
+
 describe("signed out", () => {
   it("refuses every writing route before it touches the database", async () => {
     signOut();
@@ -1267,6 +1573,10 @@ describe("signed out", () => {
           idempotencyKey: "nope",
         }),
         context(GAME_LIVE),
+      ),
+      reverseTransaction(
+        json({ idempotencyKey: "nope" }),
+        actionContext("eeeeeeee-0000-0000-0000-000000000001"),
       ),
     ]);
 
