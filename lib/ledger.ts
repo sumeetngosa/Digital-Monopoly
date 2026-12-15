@@ -13,11 +13,14 @@
  * payment is the shape this file exists to prevent.
  */
 
-import { GAME_MESSAGES, MONEY_MAX, isRecord } from "@/lib/games";
+import { GAME_MESSAGES, MONEY_MAX, isRecord, isUuid } from "@/lib/games";
 import { TXN_KINDS } from "@/lib/types";
 import type {
   ApiErrorCode,
+  BankruptcyRequest,
+  BankruptcyResult,
   GameStatus,
+  HoldingRow,
   MinorUnits,
   PlayerRow,
   ReverseTransactionRequest,
@@ -59,6 +62,17 @@ export const LEDGER_MESSAGES = {
   payerInvalid: "Every payer in a collect needs a player and an amount.",
   payerTwice: "That player is in the collect twice.",
   collectorIsAPayer: "The player collecting cannot also be paying.",
+} as const;
+
+/** §8 `POST /api/games/[id]/bankruptcy`: the words for its body and its refusals. */
+export const BANKRUPTCY_MESSAGES = {
+  playerRequired: "Say which player is going out.",
+  creditorInvalid:
+    "Say who takes on the bankrupt player's property: another player's id, or nothing for the bank.",
+  samePlayer: "A player cannot be their own creditor.",
+  notFound: "That game is not here.",
+  notActive: "This game is not being played, so nothing can change.",
+  refused: "That bankruptcy cannot be declared right now.",
 } as const;
 
 /** §8 `POST /api/transactions/[id]/reverse`: the words for its refusals. */
@@ -260,6 +274,68 @@ export function checkCollect(input: {
   }
 
   return allowed;
+}
+
+export type BankruptcyBodyCheck =
+  | { allowed: true; body: BankruptcyRequest }
+  | { allowed: false; code: ApiErrorCode; message: string };
+
+/**
+ * §8's body for a bankruptcy: `{ playerId, creditorPlayerId, idempotencyKey }`.
+ *
+ * `creditorPlayerId` is required and may be `null` — null is the bank, and an
+ * absent field is not "the bank", it is a body that did not say who takes on the
+ * property. The client sends ids and a key; **never an amount and never a
+ * property list** — the function moves whatever the ledger and the holdings say
+ * (§9 rule 4).
+ *
+ * A creditor equal to the player is refused here, before anything is read: the
+ * function refuses it too, but this is §8's 400 rather than a 422.
+ */
+export function checkBankruptcyBody(value: unknown): BankruptcyBodyCheck {
+  if (!isRecord(value)) {
+    return { allowed: false, code: "validation", message: GAME_MESSAGES.badRequest };
+  }
+
+  const playerId = value.playerId;
+
+  if (!isUuid(playerId)) {
+    return { allowed: false, code: "validation", message: BANKRUPTCY_MESSAGES.playerRequired };
+  }
+
+  const creditorPlayerId = value.creditorPlayerId;
+  let creditor: string | null = null;
+
+  if (creditorPlayerId !== null) {
+    if (!isUuid(creditorPlayerId)) {
+      return {
+        allowed: false,
+        code: "validation",
+        message: BANKRUPTCY_MESSAGES.creditorInvalid,
+      };
+    }
+
+    if (creditorPlayerId === playerId) {
+      return { allowed: false, code: "validation", message: BANKRUPTCY_MESSAGES.samePlayer };
+    }
+
+    creditor = creditorPlayerId;
+  }
+
+  const idempotencyKey = value.idempotencyKey;
+
+  if (
+    typeof idempotencyKey !== "string" ||
+    idempotencyKey.trim().length === 0 ||
+    idempotencyKey.length > IDEMPOTENCY_KEY_MAX_LENGTH
+  ) {
+    return { allowed: false, code: "validation", message: LEDGER_MESSAGES.keyRequired };
+  }
+
+  return {
+    allowed: true,
+    body: { playerId, creditorPlayerId: creditor, idempotencyKey },
+  };
 }
 
 export type ReverseBodyCheck =
@@ -494,6 +570,115 @@ export function readTransactionResult(value: unknown): TransactionRow[] | null {
   if (!Array.isArray(transactions) || !transactions.every(isTransactionRow)) return null;
 
   return transactions;
+}
+
+// ---------------------------------------------------------------------------
+// Bankruptcy (§6.9, §8 `POST /api/games/[id]/bankruptcy`)
+// ---------------------------------------------------------------------------
+
+/** A row of §7's `holdings`, checked field by field rather than asserted. */
+function isHoldingRow(value: unknown): value is HoldingRow {
+  if (!isRecord(value)) return false;
+
+  return (
+    typeof value.id === "string" &&
+    typeof value.game_id === "string" &&
+    typeof value.space_id === "string" &&
+    (value.owner_player_id === null || typeof value.owner_player_id === "string") &&
+    typeof value.houses === "number" &&
+    typeof value.mortgaged === "boolean" &&
+    typeof value.version === "number"
+  );
+}
+
+/** §8 `BankruptcyResult` without the balances: those are read from the view. */
+export type BankruptcyOutcome = Pick<BankruptcyResult, "transactions" | "holdings">;
+
+/**
+ * `bankrupt_player`'s answer, read rather than trusted.
+ *
+ * The function returns `jsonb`, so this is the boundary where that stops being
+ * somebody else's problem. Its `balances` are not read here: the route reads the
+ * `player_balances` view for those, which is the single source of a balance
+ * (§9 rule 5), exactly as the collect route does.
+ *
+ * The rows have to describe **this** bankruptcy (§6.9): every transaction is a
+ * `bankruptcy` row in this game, under the client's key, in one batch; exactly
+ * one of its ends is the outgoing player, and the other is the creditor — the
+ * bank when that end is absent. Every holding the function answers with is in
+ * this game, owned by the creditor after the move, and — when the creditor is
+ * the bank — has lost its houses.
+ *
+ * A bankruptcy that moved no cash answers with no transactions; that is §6.9's
+ * "a negative balance the bank absorbs" and "a balance of zero", and it is a
+ * valid answer, not a broken one. The repeat path answers with the player's
+ * current holdings (none, after the move), which is also valid.
+ */
+export function readBankruptcyOutcome(
+  value: unknown,
+  expected: {
+    gameId: string;
+    playerId: string;
+    creditorPlayerId: string | null;
+    idempotencyKey: string;
+  },
+): BankruptcyOutcome | null {
+  if (!isRecord(value)) return null;
+
+  const transactions = readTransactionResult(value);
+
+  if (!transactions) return null;
+
+  const { holdings } = value;
+
+  if (!Array.isArray(holdings) || !holdings.every(isHoldingRow)) return null;
+
+  if (
+    !holdings.every(
+      (holding) =>
+        holding.game_id === expected.gameId &&
+        holding.owner_player_id === expected.creditorPlayerId,
+    )
+  ) {
+    return null;
+  }
+
+  // §6.9: to the bank, the houses are simply gone.
+  if (
+    expected.creditorPlayerId === null &&
+    holdings.some((holding) => holding.houses !== 0)
+  ) {
+    return null;
+  }
+
+  let batchId: string | null = null;
+
+  for (const row of transactions) {
+    if (row.kind !== "bankruptcy") return null;
+    if (row.game_id !== expected.gameId) return null;
+    if (row.amount <= 0) return null;
+    if (row.batch_id === null) return null;
+    if (row.idempotency_key !== expected.idempotencyKey) return null;
+
+    if (batchId === null) {
+      batchId = row.batch_id;
+    } else if (row.batch_id !== batchId) {
+      return null;
+    }
+
+    // §6.9's direction: one end is the outgoing player, the other is the
+    // creditor (or the bank, when that end is absent).
+    const playerIsFrom = row.from_player_id === expected.playerId;
+    const playerIsTo = row.to_player_id === expected.playerId;
+
+    if (playerIsFrom === playerIsTo) return null;
+
+    const otherEnd = playerIsFrom ? row.to_player_id : row.from_player_id;
+
+    if (otherEnd !== expected.creditorPlayerId) return null;
+  }
+
+  return { transactions, holdings };
 }
 
 /**
