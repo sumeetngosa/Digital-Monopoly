@@ -5,6 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 /**
  * §2 steps 6 and 11, §6.7: the property ledger and buying one space.
  *
+ * The foot of the file also covers §2 step 6 and §6.5's **History** screen: the
+ * money ledger's rows, filters, batch groups and reversals.
+ *
  * The buy route (Lane A, P4T-T02) is not on `main` yet, so these run against
  * §8's documented body — `{ action: "buy", playerId }` — pinned by the stubbed
  * `fetch`. The screen imports `HoldingActionResult` from `lib/types.ts` and the
@@ -23,12 +26,15 @@ vi.mock("next/navigation", () => ({
 }));
 
 import LedgerPage from "@/app/(app)/games/[id]/ledger/page";
+import { Ledger } from "@/components/ledger";
 import type {
   BoardSpaceRow,
   GameStatus,
   HoldingWithSpace,
   PlayerCard,
+  PlayerRow,
   SpaceKind,
+  TransactionRow,
 } from "@/lib/types";
 
 const CURRENCY = "X";
@@ -885,5 +891,268 @@ describe("the disabled reasons (§2 steps 13–14, §6.7)", () => {
 
     // The five changes, plus the buy section's own reason.
     expect(screen.getAllByText("This game has ended.")).toHaveLength(6);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §2 step 6 and §6.5: the History screen.
+// ---------------------------------------------------------------------------
+
+function person(id: string, name: string, starting = 150000): PlayerRow {
+  return {
+    id,
+    game_id: "game-1",
+    name,
+    token: "top hat",
+    colour: "#123456",
+    sort_order: 0,
+    starting_balance: starting,
+    status: "active",
+    bankrupt_to_player_id: null,
+    created_at: "2026-12-13T09:00:00.000Z",
+  };
+}
+
+let movementCount = 0;
+
+/** One ledger row, with the fields a test does not care about filled in. */
+function movement(partial: Partial<TransactionRow> = {}): TransactionRow {
+  movementCount += 1;
+
+  return {
+    id: `txn-${movementCount}`,
+    game_id: "game-1",
+    kind: "pay_player",
+    from_player_id: "p1",
+    to_player_id: "p2",
+    amount: 5000,
+    holding_id: null,
+    batch_id: null,
+    memo: null,
+    reverses_transaction_id: null,
+    idempotency_key: `key-${movementCount}`,
+    created_by: "banker",
+    created_at: `2026-12-13T10:${String(movementCount).padStart(2, "0")}:00.000Z`,
+    ...partial,
+  };
+}
+
+const HISTORY_PLAYERS = [
+  person("p1", "Alice", 150000),
+  person("p2", "Bob", 120000),
+  person("p3", "Carol", 152500),
+];
+
+describe("the history screen (§2 step 6, §6.5)", () => {
+  it("renders each movement with the money, both ends and the time", () => {
+    render(
+      <Ledger
+        players={HISTORY_PLAYERS}
+        currencySymbol={CURRENCY}
+        transactions={[
+          movement({
+            id: "rent-1",
+            kind: "rent",
+            from_player_id: "p2",
+            to_player_id: "p1",
+            amount: 2500,
+            created_at: "2026-12-13T10:05:00.000Z",
+          }),
+          movement({
+            id: "pay-1",
+            kind: "pay_player",
+            from_player_id: "p1",
+            to_player_id: "p2",
+            amount: 5000,
+            created_at: "2026-12-13T10:00:00.000Z",
+          }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Bob paid Alice")).toBeDefined();
+    expect(screen.getByText("Alice paid Bob")).toBeDefined();
+    expect(screen.getByText("X25.00")).toBeDefined();
+    expect(screen.getByText("X50.00")).toBeDefined();
+    expect(screen.getByText("13 Dec 2026 · 10:05")).toBeDefined();
+    expect(screen.getByText("13 Dec 2026 · 10:00")).toBeDefined();
+  });
+
+  it("filters by player and shows that player's running balance", () => {
+    render(
+      <Ledger
+        players={HISTORY_PLAYERS}
+        currencySymbol={CURRENCY}
+        transactions={[
+          // Newest first, as the page reads them.
+          movement({
+            id: "carol-1",
+            kind: "pay_bank",
+            from_player_id: "p3",
+            to_player_id: null,
+            amount: 7000,
+            created_at: "2026-12-13T10:02:00.000Z",
+          }),
+          movement({
+            id: "alice-1",
+            kind: "pay_player",
+            from_player_id: "p1",
+            to_player_id: "p2",
+            amount: 5000,
+            created_at: "2026-12-13T10:00:00.000Z",
+          }),
+        ]}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Player"), { target: { value: "p1" } });
+
+    expect(screen.getByText("Alice paid Bob")).toBeDefined();
+    expect(screen.queryByText("Carol paid The bank")).toBeNull();
+    // Alice started at 1,500.00 and paid 50.00, so this line left her at 1,450.00.
+    expect(screen.getByText("Balance X1,450.00")).toBeDefined();
+    expect(screen.getByText("1 of 2 movements")).toBeDefined();
+  });
+
+  it("filters by kind and can clear both filters", () => {
+    render(
+      <Ledger
+        players={HISTORY_PLAYERS}
+        currencySymbol={CURRENCY}
+        transactions={[
+          movement({
+            id: "rent-1",
+            kind: "rent",
+            from_player_id: "p2",
+            to_player_id: "p1",
+            amount: 2500,
+            created_at: "2026-12-13T10:05:00.000Z",
+          }),
+          movement({
+            id: "pay-1",
+            kind: "pay_player",
+            from_player_id: "p1",
+            to_player_id: "p2",
+            amount: 5000,
+            created_at: "2026-12-13T10:00:00.000Z",
+          }),
+        ]}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "rent" } });
+
+    expect(screen.getByText("Bob paid Alice")).toBeDefined();
+    expect(screen.queryByText("Alice paid Bob")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("Alice paid Bob")).toBeDefined();
+  });
+
+  it("collapses a collect into one group with its net effect", () => {
+    render(
+      <Ledger
+        players={HISTORY_PLAYERS}
+        currencySymbol={CURRENCY}
+        transactions={[
+          movement({
+            id: "collect-2",
+            kind: "collect",
+            from_player_id: "p3",
+            to_player_id: "p1",
+            amount: 2000,
+            batch_id: "batch-1",
+            created_at: "2026-12-13T10:02:00.000Z",
+          }),
+          movement({
+            id: "collect-1",
+            kind: "collect",
+            from_player_id: "p2",
+            to_player_id: "p1",
+            amount: 1000,
+            batch_id: "batch-1",
+            created_at: "2026-12-13T10:01:00.000Z",
+          }),
+        ]}
+      />,
+    );
+
+    // One action: a collect of 10.00 and 20.00, net 30.00 to Alice.
+    expect(screen.getByText("Net X30.00")).toBeDefined();
+    expect(screen.getByText("2 movements · Hide")).toBeDefined();
+    expect(screen.getByText("Bob paid Alice")).toBeDefined();
+    expect(screen.getByText("Carol paid Alice")).toBeDefined();
+
+    const panel = document.getElementById("batch-batch-1");
+    expect(panel?.hidden).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: /Collect/ }));
+    expect(panel?.hidden).toBe(true);
+    expect(screen.getByText("2 movements · Show")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: /Collect/ }));
+    expect(panel?.hidden).toBe(false);
+  });
+
+  it("puts a reversal under its original and marks the original Reversed", () => {
+    render(
+      <Ledger
+        players={HISTORY_PLAYERS}
+        currencySymbol={CURRENCY}
+        transactions={[
+          // Newest first: the reversal is above the row it corrects.
+          movement({
+            id: "reversal-1",
+            kind: "reversal",
+            from_player_id: null,
+            to_player_id: "p1",
+            amount: 5000,
+            reverses_transaction_id: "original-1",
+            created_at: "2026-12-13T10:10:00.000Z",
+          }),
+          movement({
+            id: "original-1",
+            kind: "pay_bank",
+            from_player_id: "p1",
+            to_player_id: null,
+            amount: 5000,
+            created_at: "2026-12-13T10:00:00.000Z",
+          }),
+        ]}
+      />,
+    );
+
+    // The original is struck through *and* carries the word.
+    const originalParties = screen.getByText("Alice paid The bank");
+    expect(originalParties.className).toContain("line-through");
+    expect(screen.getByText("Reversed")).toBeDefined();
+
+    // It sits above the reversal in the document, not in server order. Read the
+    // list items, not the page text: the kind filter's own options say
+    // "Reversal" near the top of the page.
+    const items = screen.getAllByRole("listitem");
+    expect(items[0].textContent).toContain("Alice paid The bank");
+    expect(items[1].textContent).toContain("Reversal");
+    expect(items[1].textContent).toContain("The bank paid Alice");
+  });
+
+  it("says when no money has moved", () => {
+    render(<Ledger players={HISTORY_PLAYERS} currencySymbol={CURRENCY} transactions={[]} />);
+
+    expect(screen.getByText("No money has moved yet.")).toBeDefined();
+  });
+
+  it("says when the filters match nothing", () => {
+    render(
+      <Ledger
+        players={HISTORY_PLAYERS}
+        currencySymbol={CURRENCY}
+        transactions={[movement({ kind: "rent", amount: 2500 })]}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "bankruptcy" } });
+
+    expect(screen.getByText("No movements match those filters.")).toBeDefined();
   });
 });
