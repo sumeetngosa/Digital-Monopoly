@@ -46,6 +46,7 @@ import { POST as collect } from "@/app/api/games/[id]/collect/route";
 import { POST as buyHolding } from "@/app/api/games/[id]/holdings/[holdingId]/route";
 import { POST as changeHolding } from "@/app/api/holdings/[id]/route";
 import { POST as chargeRent } from "@/app/api/games/[id]/rent/route";
+import { POST as declareBankruptcy } from "@/app/api/games/[id]/bankruptcy/route";
 
 const URL_BASE = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -1234,6 +1235,300 @@ describe("charging rent moves the board's own amount", () => {
   });
 });
 
+describe("bankruptcy is one operation: cash, property and the player, together", () => {
+  // A fresh game started through the real routes. Each case uses its own player,
+  // so the three creditor outcomes do not depend on each other's state; the
+  // holdings and cash they start with are fixture writes, while the bankruptcy
+  // itself always goes through the route and `bankrupt_player`.
+  let gameId = "";
+  let positiveId = "";
+  let negativeId = "";
+  let creditorId = "";
+  let bankId = "";
+  let firstKey = "";
+  let firstTransactionId = "";
+  let attempt = 0;
+
+  const nextKey = () => `integration-bankruptcy-${Date.now()}-${attempt++}`;
+
+  type BankruptcyPayload = {
+    data?: {
+      transactions: {
+        id: string;
+        kind: string;
+        amount: number;
+        from_player_id: string | null;
+        to_player_id: string | null;
+        batch_id: string | null;
+      }[];
+      holdings: {
+        space_id: string;
+        owner_player_id: string | null;
+        houses: number;
+      }[];
+      balances: { player_id: string; balance: number }[];
+    };
+    error?: { code: string; message: string };
+  };
+
+  async function bankruptcyAs(body: Record<string, unknown>) {
+    const response = await declareBankruptcy(json(body), context(gameId));
+    const payload = (await response.json()) as BankruptcyPayload;
+
+    return { status: response.status, payload };
+  }
+
+  async function playerOf(playerId: string) {
+    const { data } = await inspector
+      .from("players")
+      .select("status, bankrupt_to_player_id")
+      .eq("id", playerId)
+      .single();
+
+    return data as {
+      status: string;
+      bankrupt_to_player_id: string | null;
+    } | null;
+  }
+
+  beforeAll(async () => {
+    signInAs("user_a");
+
+    const created = await createGame(
+      json({ name: `Bankruptcy night ${Date.now()}`, boardSet: "us" }),
+    );
+    expect(created.status).toBe(201);
+    gameId = ((await created.json()) as { data: { id: string } }).data.id;
+
+    const ids: string[] = [];
+
+    for (const [name, token] of [
+      ["Bust Positive", "boot"],
+      ["Bust Negative", "thimble"],
+      ["Creditor", "iron"],
+      ["Bust Bank", "tophat"],
+    ] as const) {
+      const added = await addPlayer(
+        json({ name, token, colour: "#45C4C4" }),
+        context(gameId),
+      );
+      expect(added.status).toBe(201);
+      ids.push(((await added.json()) as { data: { id: string } }).data.id);
+    }
+
+    [positiveId, negativeId, creditorId, bankId] = ids;
+
+    const started = await patchGame(json({ status: "active" }), context(gameId));
+    expect(started.status).toBe(200);
+  });
+
+  it("moves positive cash and every space, houses and all, to a player creditor", async () => {
+    signInAs("user_a");
+
+    await setOwner(gameId, "us:01", positiveId, { houses: 2 });
+    await setOwner(gameId, "us:05", positiveId);
+
+    const playerBefore = await balanceOf(positiveId);
+    const creditorBefore = await balanceOf(creditorId);
+    expect(playerBefore?.balance).toBe(150000);
+
+    firstKey = nextKey();
+
+    const { status, payload } = await bankruptcyAs({
+      playerId: positiveId,
+      creditorPlayerId: creditorId,
+      idempotencyKey: firstKey,
+    });
+
+    expect(status).toBe(200);
+
+    const transactions = payload.data?.transactions ?? [];
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0]).toMatchObject({
+      kind: "bankruptcy",
+      amount: playerBefore?.balance,
+      from_player_id: positiveId,
+      to_player_id: creditorId,
+    });
+    expect(transactions[0].batch_id).not.toBeNull();
+
+    firstTransactionId = transactions[0].id;
+
+    // The property moved with its houses (§6.9), read back from the table.
+    const moved = payload.data?.holdings ?? [];
+    expect(moved).toHaveLength(2);
+    for (const holding of moved) {
+      expect(holding).toMatchObject({ owner_player_id: creditorId });
+    }
+
+    expect(await holdingOf(gameId, "us:01")).toMatchObject({
+      owner_player_id: creditorId,
+      houses: 2,
+    });
+    expect(await holdingOf(gameId, "us:05")).toMatchObject({
+      owner_player_id: creditorId,
+    });
+
+    // The player is out, the creditor was paid, and the outgoing balance is zero.
+    expect(await playerOf(positiveId)).toMatchObject({
+      status: "bankrupt",
+      bankrupt_to_player_id: creditorId,
+    });
+    expect((await balanceOf(positiveId))?.balance).toBe(0);
+    expect((await balanceOf(creditorId))?.balance).toBe(
+      (creditorBefore?.balance ?? 0) + (playerBefore?.balance ?? 0),
+    );
+
+    // The row is in the ledger, read straight from the table.
+    const rows = (await ledgerOf(gameId)).filter((row) => row.id === firstTransactionId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "bankruptcy",
+      amount: playerBefore?.balance,
+      from_player_id: positiveId,
+      to_player_id: creditorId,
+    });
+  });
+
+  it("answers a repeat with the same batch and writes nothing again", async () => {
+    signInAs("user_a");
+
+    const before = await ledgerOf(gameId);
+
+    const { status, payload } = await bankruptcyAs({
+      playerId: positiveId,
+      creditorPlayerId: creditorId,
+      idempotencyKey: firstKey,
+    });
+
+    expect(status).toBe(200);
+    expect(payload.data?.transactions).toHaveLength(1);
+    expect(payload.data?.transactions[0].id).toBe(firstTransactionId);
+    // Still one row for that batch.
+    expect(await ledgerOf(gameId)).toHaveLength(before.length);
+  });
+
+  it("absorbs a negative balance: the creditor pays, and the outgoing player ends at zero", async () => {
+    signInAs("user_a");
+
+    await setOwner(gameId, "us:06", negativeId, { houses: 1 });
+
+    // §2 step 15 allows a payment to take a player below zero.
+    const payment = await writeMovement(
+      json({
+        kind: "pay_bank",
+        fromPlayerId: negativeId,
+        amount: 200000,
+        idempotencyKey: `integration-negative-${Date.now()}`,
+      }),
+      context(gameId),
+    );
+    expect(payment.status).toBe(201);
+
+    const playerBefore = await balanceOf(negativeId);
+    const creditorBefore = await balanceOf(creditorId);
+    expect(playerBefore?.balance).toBe(-50000);
+
+    const { status, payload } = await bankruptcyAs({
+      playerId: negativeId,
+      creditorPlayerId: creditorId,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(status).toBe(200);
+
+    const transactions = payload.data?.transactions ?? [];
+    expect(transactions).toHaveLength(1);
+    // The debt is written: the creditor pays the shortfall, not the other way.
+    expect(transactions[0]).toMatchObject({
+      kind: "bankruptcy",
+      amount: 50000,
+      from_player_id: creditorId,
+      to_player_id: negativeId,
+    });
+
+    expect(await holdingOf(gameId, "us:06")).toMatchObject({
+      owner_player_id: creditorId,
+      houses: 1,
+    });
+    expect((await balanceOf(negativeId))?.balance).toBe(0);
+    expect((await balanceOf(creditorId))?.balance).toBe(
+      (creditorBefore?.balance ?? 0) - 50000,
+    );
+    expect(await playerOf(negativeId)).toMatchObject({
+      status: "bankrupt",
+      bankrupt_to_player_id: creditorId,
+    });
+  });
+
+  it("leaves the spaces unowned and the houses gone when the bank is the creditor", async () => {
+    signInAs("user_a");
+
+    await setOwner(gameId, "us:08", bankId, { houses: 3 });
+
+    const playerBefore = await balanceOf(bankId);
+    expect(playerBefore?.balance).toBe(150000);
+
+    const { status, payload } = await bankruptcyAs({
+      playerId: bankId,
+      creditorPlayerId: null,
+      idempotencyKey: nextKey(),
+    });
+
+    expect(status).toBe(200);
+
+    const transactions = payload.data?.transactions ?? [];
+    expect(transactions).toHaveLength(1);
+    // The bank is the absent end (§7).
+    expect(transactions[0]).toMatchObject({
+      kind: "bankruptcy",
+      amount: playerBefore?.balance,
+      from_player_id: bankId,
+      to_player_id: null,
+    });
+
+    expect(await holdingOf(gameId, "us:08")).toMatchObject({
+      owner_player_id: null,
+      houses: 0,
+    });
+    expect((await balanceOf(bankId))?.balance).toBe(0);
+    expect(await playerOf(bankId)).toMatchObject({
+      status: "bankrupt",
+      bankrupt_to_player_id: null,
+    });
+  });
+
+  it("refuses a later charge to the bankrupt player", async () => {
+    signInAs("user_a");
+
+    const holding = await holdingOf(gameId, "us:01");
+    if (!holding) throw new Error("the game has no us:01 holding");
+    expect(holding.owner_player_id).toBe(creditorId);
+
+    const before = await ledgerOf(gameId);
+
+    // The rent route asks `charge_rent`, which re-checks the payer inside its
+    // transaction (§9 rule 13).
+    const response = await chargeRent(
+      json({
+        holdingId: holding.id,
+        payerPlayerId: positiveId,
+        idempotencyKey: `integration-charge-out-${Date.now()}`,
+      }),
+      context(gameId),
+    );
+    const payload = (await response.json()) as {
+      data?: unknown;
+      error?: { code: string; message: string };
+    };
+
+    expect(response.status).toBe(422);
+    expect(payload.error?.code).toBe("rule_refused");
+    expect(payload.error?.message).toContain("out");
+    expect(await ledgerOf(gameId)).toHaveLength(before.length);
+  });
+});
+
 describe("signed out", () => {
   it("refuses every writing route before it touches the database", async () => {
     signOut();
@@ -1264,6 +1559,14 @@ describe("signed out", () => {
         json({
           holdingId: "dddddddd-0000-0000-0000-000000000001",
           payerPlayerId: ALICE,
+          idempotencyKey: "nope",
+        }),
+        context(GAME_LIVE),
+      ),
+      declareBankruptcy(
+        json({
+          playerId: ALICE,
+          creditorPlayerId: null,
           idempotencyKey: "nope",
         }),
         context(GAME_LIVE),
