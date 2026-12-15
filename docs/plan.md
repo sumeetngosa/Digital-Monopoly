@@ -135,18 +135,17 @@ the UI and in the API.
 **Goal.** The app live at a real URL, with a real game played on it. **Production goes live here
 and nowhere else.**
 
-**Keys needed.** The production values of every key in §11 — a production Clerk application and
-the production Supabase project — plus `DATABASE_URL` for the release migration.
+**Keys needed.** None beyond Phase 0. Production reuses the staging Clerk application and Supabase project (owner's decision, 2026-12-15); the same §11 values go into Vercel's Production scope.
 
 | Lane | Includes | `project.md` |
 |---|---|---|
-| **A — Dwight** | The last polish: the accessibility pass (keyboard reach, focus rings, contrast, 44 px targets), the 360 px and tablet layout pass, loading, empty and error states on every screen, and the Playwright test that walks the whole §2 click-path on a preview. | §2, §6.11, §9, §13 |
-| **B — Jim** | The release: Vercel production environment and its keys, the production Clerk application, the README, and the runbook the product owner follows to apply the migrations to production. Jim prepares it and proves it on a preview; **the product owner applies it to production and deploys.** Then the smoke test of §2 on the live URL. | §4, §11, §12 |
+| **A — Dwight** | The last polish: the accessibility pass (keyboard reach, focus rings, contrast, 44 px targets), the 360 px and tablet layout pass, loading, empty and error states on every screen, and the Playwright test that walks the whole §2 click-path locally against the staging project (the preview stays the owner's to open). | §2, §6.11, §9, §13 |
+| **B — Jim** | The README and the release runbook, prepared and proved locally; **the product owner deploys and plays the live §2 smoke test.** | §4, §11, §12 |
 
-**Done when** the production URL loads, a game can be created and played through the whole of §2
-with real players, the production database holds only the migrations the team reviewed, the
-Playwright test passes against a preview, and the product owner has a README that says how to
-release the next change.
+**Done when** the production URL loads against the shared Supabase project, the product owner has
+played the whole of §2 on it with real players, the Playwright test passes locally against the
+staging project, `npm run build` and `npm start` pass on the release branch, and the README and
+runbook say how to release the next change.
 
 ---
 
