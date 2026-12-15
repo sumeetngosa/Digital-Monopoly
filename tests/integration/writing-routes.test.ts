@@ -44,6 +44,7 @@ import { POST as addPlayer } from "@/app/api/games/[id]/players/route";
 import { POST as writeMovement } from "@/app/api/games/[id]/transactions/route";
 import { POST as collect } from "@/app/api/games/[id]/collect/route";
 import { POST as buyHolding } from "@/app/api/games/[id]/holdings/[holdingId]/route";
+import { POST as changeHolding } from "@/app/api/holdings/[id]/route";
 
 const URL_BASE = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -60,6 +61,12 @@ const PLAYER = (seat: number) =>
 const ALICE = PLAYER(1);
 const BOB = PLAYER(2);
 const CAROL = "bbbbbbbb-0000-0000-0000-000000000001";
+
+// GAME_FULL's eight players are the other prefix in the fixtures. The holding
+// actions use them so buying and building do not disturb GAME_LIVE's ledger.
+const FULL_PLAYER = (seat: number) =>
+  `aaaaaaaa-0000-0000-0000-${String(seat).padStart(12, "0")}`;
+const FULL_ALICE = FULL_PLAYER(1);
 
 /** The service-role client: the layer's view of what actually happened. */
 const inspector = createSupabaseClient(URL_BASE ?? "", SERVICE_KEY ?? "", {
@@ -111,6 +118,11 @@ function holdingContext(id: string, holdingId: string) {
   return { params: Promise.resolve({ id, holdingId }) };
 }
 
+/** The holding-action route's context: only the holding is in the path. */
+function actionContext(id: string) {
+  return { params: Promise.resolve({ id }) };
+}
+
 /** Every holding of a game, straight from the table. */
 async function holdingsOf(gameId: string) {
   const { data } = await inspector
@@ -139,6 +151,53 @@ async function holdingOf(gameId: string, spaceId: string) {
     mortgaged: boolean;
     version: number;
   } | null;
+}
+
+/**
+ * Direct setup for a state the real build calls would take six more round trips
+ * to reach. This is a fixture write, like the SQL above; the action under test
+ * still goes through the route and the function, and the trigger still bumps the
+ * version this returns.
+ */
+async function setHouses(gameId: string, spaceId: string, houses: number) {
+  const holding = await holdingOf(gameId, spaceId);
+  if (!holding) throw new Error(`no holding for ${spaceId}`);
+
+  const { error } = await inspector
+    .from("holdings")
+    .update({ houses })
+    .eq("id", holding.id);
+
+  if (error) throw new Error(error.message);
+
+  const after = await holdingOf(gameId, spaceId);
+  if (!after) throw new Error(`holding ${holding.id} vanished`);
+
+  return after;
+}
+
+type ActionPayload = {
+  holding: { id: string; houses: number; mortgaged: boolean; version: number };
+  transaction: {
+    kind: string;
+    amount: number;
+    from_player_id: string | null;
+    to_player_id: string | null;
+  };
+};
+
+/** POST one §8 holding action, and return its status and body. */
+async function act(holdingId: string, action: string, version: number) {
+  const response = await changeHolding(
+    json({ action, version }),
+    actionContext(holdingId),
+  );
+  const payload = (await response.json()) as {
+    data?: ActionPayload;
+    error?: { code: string; message: string };
+  };
+
+  return { status: response.status, payload };
 }
 
 async function ledgerOf(gameId: string) {
@@ -608,6 +667,195 @@ describe("buying a space debits the printed price and assigns it", () => {
   });
 });
 
+describe("the six holding actions move the board's own numbers", () => {
+  // GAME_FULL is used so this describe does not disturb GAME_LIVE's ledger: start
+  // it through the real route, then own the Brown pair and a railroad for one
+  // player so there is property to act on.
+  beforeAll(async () => {
+    signInAs("user_a");
+
+    if ((await statusOf(GAME_FULL)) === "setup") {
+      const started = await patchGame(json({ status: "active" }), context(GAME_FULL));
+      expect(started.status).toBe(200);
+    }
+
+    for (const spaceId of ["us:01", "us:03", "us:05"]) {
+      const holding = await holdingOf(GAME_FULL, spaceId);
+      if (!holding) throw new Error(`the started game has no ${spaceId} holding`);
+
+      if (holding.owner_player_id === null) {
+        const bought = await buyHolding(
+          json({ action: "buy", playerId: FULL_ALICE }),
+          holdingContext(GAME_FULL, holding.id),
+        );
+        expect(bought.status).toBe(201);
+      }
+    }
+  });
+
+  it("builds a house for the printed cost, and refuses an uneven second one", async () => {
+    signInAs("user_a");
+
+    const first = await holdingOf(GAME_FULL, "us:01");
+    if (!first) throw new Error("the game has no us:01 holding");
+
+    const before = (await balanceOf(FULL_ALICE))?.balance ?? 0;
+
+    const built = await act(first.id, "build_house", first.version);
+    expect(built.status).toBe(201);
+    expect(built.payload.data?.holding).toMatchObject({
+      houses: 1,
+      version: first.version + 1,
+    });
+    expect(built.payload.data?.transaction).toMatchObject({
+      kind: "build_house",
+      amount: 5000,
+      from_player_id: FULL_ALICE,
+      to_player_id: null,
+    });
+    expect((await balanceOf(FULL_ALICE))?.balance).toBe(before - 5000);
+    expect(await holdingOf(GAME_FULL, "us:01")).toMatchObject({ houses: 1 });
+
+    // Even building: us:03 has none, so us:01 cannot take its second yet.
+    const uneven = await act(first.id, "build_house", first.version + 1);
+    expect(uneven.status).toBe(422);
+    expect(uneven.payload.error?.code).toBe("rule_refused");
+
+    const second = await holdingOf(GAME_FULL, "us:03");
+    if (!second) throw new Error("the game has no us:03 holding");
+
+    const builtSecond = await act(second.id, "build_house", second.version);
+    expect(builtSecond.status).toBe(201);
+    expect(builtSecond.payload.data?.holding).toMatchObject({ houses: 1 });
+    expect((await balanceOf(FULL_ALICE))?.balance).toBe(before - 10000);
+  });
+
+  it("builds a hotel over four houses, then sells the hotel and a house", async () => {
+    signInAs("user_a");
+
+    const first = await setHouses(GAME_FULL, "us:01", 4);
+    await setHouses(GAME_FULL, "us:03", 4);
+
+    const before = (await balanceOf(FULL_ALICE))?.balance ?? 0;
+
+    const hotel = await act(first.id, "build_hotel", first.version);
+    expect(hotel.status).toBe(201);
+    expect(hotel.payload.data?.holding).toMatchObject({
+      houses: 5,
+      version: first.version + 1,
+    });
+    expect(hotel.payload.data?.transaction).toMatchObject({
+      kind: "build_hotel",
+      amount: 5000,
+      from_player_id: FULL_ALICE,
+      to_player_id: null,
+    });
+    expect((await balanceOf(FULL_ALICE))?.balance).toBe(before - 5000);
+
+    const withHotel = await holdingOf(GAME_FULL, "us:01");
+    if (!withHotel) throw new Error("the hotel holding vanished");
+
+    const soldHotel = await act(withHotel.id, "sell_hotel", withHotel.version);
+    expect(soldHotel.status).toBe(201);
+    expect(soldHotel.payload.data?.holding).toMatchObject({
+      houses: 4,
+      version: withHotel.version + 1,
+    });
+    expect(soldHotel.payload.data?.transaction).toMatchObject({
+      kind: "sell_hotel",
+      amount: 2500,
+      from_player_id: null,
+      to_player_id: FULL_ALICE,
+    });
+    expect((await balanceOf(FULL_ALICE))?.balance).toBe(before - 2500);
+
+    const backToFour = await holdingOf(GAME_FULL, "us:01");
+    if (!backToFour) throw new Error("the sold hotel holding vanished");
+
+    const soldHouse = await act(backToFour.id, "sell_house", backToFour.version);
+    expect(soldHouse.status).toBe(201);
+    expect(soldHouse.payload.data?.holding).toMatchObject({ houses: 3 });
+    expect(soldHouse.payload.data?.transaction).toMatchObject({
+      kind: "sell_house",
+      amount: 2500,
+      from_player_id: null,
+      to_player_id: FULL_ALICE,
+    });
+    expect((await balanceOf(FULL_ALICE))?.balance).toBe(before);
+
+    // us:01 now has three and us:03 four: selling from us:01 is not even.
+    const afterSell = await holdingOf(GAME_FULL, "us:01");
+    if (!afterSell) throw new Error("the sold holding vanished");
+
+    const uneven = await act(afterSell.id, "sell_house", afterSell.version);
+    expect(uneven.status).toBe(422);
+  });
+
+  it("mortgages for the mortgage value, refuses a stale version, and redeems for value plus 10%", async () => {
+    signInAs("user_a");
+
+    const railroad = await holdingOf(GAME_FULL, "us:05");
+    if (!railroad) throw new Error("the game has no us:05 holding");
+    expect(railroad).toMatchObject({
+      owner_player_id: FULL_ALICE,
+      houses: 0,
+      mortgaged: false,
+    });
+
+    const before = (await balanceOf(FULL_ALICE))?.balance ?? 0;
+
+    const mortgage = await act(railroad.id, "mortgage", railroad.version);
+    expect(mortgage.status).toBe(201);
+    expect(mortgage.payload.data?.holding).toMatchObject({
+      mortgaged: true,
+      version: railroad.version + 1,
+    });
+    expect(mortgage.payload.data?.transaction).toMatchObject({
+      kind: "mortgage",
+      amount: 10000,
+      from_player_id: null,
+      to_player_id: FULL_ALICE,
+    });
+    expect((await balanceOf(FULL_ALICE))?.balance).toBe(before + 10000);
+    expect(await holdingOf(GAME_FULL, "us:05")).toMatchObject({ mortgaged: true });
+
+    // The version read before the mortgage is stale now: 409, never a re-apply.
+    const stale = await act(railroad.id, "redeem", railroad.version);
+    expect(stale.status).toBe(409);
+    expect(stale.payload.error?.code).toBe("conflict");
+
+    const mortgaged = await holdingOf(GAME_FULL, "us:05");
+    if (!mortgaged) throw new Error("the mortgaged holding vanished");
+
+    const redeem = await act(mortgaged.id, "redeem", mortgaged.version);
+    expect(redeem.status).toBe(201);
+    expect(redeem.payload.data?.holding).toMatchObject({
+      mortgaged: false,
+      version: mortgaged.version + 1,
+    });
+    expect(redeem.payload.data?.transaction).toMatchObject({
+      kind: "redeem",
+      amount: 11000,
+      from_player_id: FULL_ALICE,
+      to_player_id: null,
+    });
+    expect((await balanceOf(FULL_ALICE))?.balance).toBe(before + 10000 - 11000);
+    expect(await holdingOf(GAME_FULL, "us:05")).toMatchObject({ mortgaged: false });
+  });
+
+  it("answers 404 to a banker who does not host the game", async () => {
+    const holding = await holdingOf(GAME_FULL, "us:01");
+    if (!holding) throw new Error("the game has no us:01 holding");
+
+    signInAs("user_b");
+
+    const response = await act(holding.id, "build_house", holding.version);
+
+    expect(response.status).toBe(404);
+    expect(response.payload.error?.code).toBe("not_found");
+  });
+});
+
 describe("signed out", () => {
   it("refuses every writing route before it touches the database", async () => {
     signOut();
@@ -629,6 +877,10 @@ describe("signed out", () => {
       buyHolding(
         json({ action: "buy", playerId: ALICE }),
         holdingContext(GAME_LIVE, "dddddddd-0000-0000-0000-000000000001"),
+      ),
+      changeHolding(
+        json({ action: "build_house", version: 1 }),
+        actionContext("dddddddd-0000-0000-0000-000000000001"),
       ),
     ]);
 
