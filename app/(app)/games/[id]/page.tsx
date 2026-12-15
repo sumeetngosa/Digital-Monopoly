@@ -142,21 +142,14 @@ export default function TablePage() {
         currencySymbol={detail.game.currency_symbol}
       />
 
-      {/*
-        §2 step 6: Bank opens the keypad, which is the banking unit built in
-        Phase 3 — the button is a link, not a placeholder. History still waits
-        for the ledger screen in Phase 5, and says only that.
-      */}
+      {/* §2 step 6: Bank opens the keypad, History opens the full ledger. */}
       <div className="flex flex-wrap items-center gap-3">
         <Button asChild variant="pay-bank">
           <Link href={`/games/${detail.game.id}/bank`}>Bank</Link>
         </Button>
-        <Button type="button" variant="default" disabled>
-          History
+        <Button asChild variant="default">
+          <Link href={`/games/${detail.game.id}/history`}>History</Link>
         </Button>
-        <span role="status" className="text-xs text-text-dim">
-          History opens the ledger screen in Phase 5.
-        </span>
       </div>
 
       <PropertyLedger
