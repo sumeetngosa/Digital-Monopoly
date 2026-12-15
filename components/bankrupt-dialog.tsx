@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
+import { useDialogFocus } from "@/components/use-dialog-focus";
 import { formatMoney } from "@/lib/money";
 import type {
   GameStatus,
@@ -67,6 +68,9 @@ export function BankruptDialog({
   // A tap that reaches here before the table's `busy` prop re-renders must not
   // declare a second bankruptcy.
   const submitting = useRef(false);
+  // §13: focus enters the dialog, Tab stays inside it, and closing returns focus
+  // to the card's Bankrupt button.
+  const panelRef = useDialogFocus(open);
 
   useEffect(() => {
     if (!busy) submitting.current = false;
@@ -110,10 +114,12 @@ export function BankruptDialog({
       }}
     >
       <Panel
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="bankrupt-title"
-        className="flex max-h-[90dvh] w-full max-w-md flex-col gap-4 overflow-y-auto p-4"
+        className="flex max-h-[90dvh] w-full max-w-md flex-col gap-4 overflow-y-auto p-4 outline-none"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex flex-col gap-1">
@@ -139,7 +145,6 @@ export function BankruptDialog({
                   type="button"
                   variant={choice?.kind === "bank" ? "default" : "outline"}
                   aria-pressed={choice?.kind === "bank"}
-                  autoFocus
                   disabled={busy}
                   onClick={() => {
                     setChoice({ kind: "bank" });
