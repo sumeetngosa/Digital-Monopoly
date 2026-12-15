@@ -4,11 +4,20 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError, callApi } from "@/components/api-client";
+import { BankruptDialog } from "@/components/bankrupt-dialog";
 import { CardSlot } from "@/components/card-slot";
 import { PropertyLedger } from "@/components/property-ledger";
+import { UndoButton } from "@/components/undo-button";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
-import type { BoardSpaceRow, GameDetail } from "@/lib/types";
+import type {
+  BankruptcyRequest,
+  BankruptcyResult,
+  BoardSpaceRow,
+  GameDetail,
+  ReverseTransactionRequest,
+  TransactionResult,
+} from "@/lib/types";
 
 type Screen =
   | { state: "loading" }
@@ -37,6 +46,15 @@ export default function TablePage() {
   const router = useRouter();
   const [screen, setScreen] = useState<Screen>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
+  // §6.6's Undo. `undoing` stays set until the re-read lands, so one
+  // confirmation cannot be sent twice.
+  const [undoing, setUndoing] = useState(false);
+  const [undoFailure, setUndoFailure] = useState<string | null>(null);
+  const [undoStatus, setUndoStatus] = useState<string | null>(null);
+  // §2 step 16's Bankrupt: the player whose card was tapped, and the one POST.
+  const [bankruptTargetId, setBankruptTargetId] = useState<string | null>(null);
+  const [bankrupting, setBankrupting] = useState(false);
+  const [bankruptFailure, setBankruptFailure] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -50,13 +68,23 @@ export default function TablePage() {
         // where the banker is. The board is not read for it.
         if (detail.game.status === "setup") {
           setScreen({ state: "ready", detail, spaces: [] });
+          setUndoing(false);
+          setBankrupting(false);
           return;
         }
 
         const spaces = await callApi<BoardSpaceRow[]>(`/api/boards/${detail.game.board_set}`);
-        if (live) setScreen({ state: "ready", detail, spaces });
+        if (live) {
+          setScreen({ state: "ready", detail, spaces });
+          setUndoing(false);
+          setBankrupting(false);
+        }
       } catch (error) {
-        if (live) setScreen({ state: "failed", message: messageFor(error) });
+        if (live) {
+          setScreen({ state: "failed", message: messageFor(error) });
+          setUndoing(false);
+          setBankrupting(false);
+        }
       }
     })();
 
@@ -115,6 +143,70 @@ export default function TablePage() {
     detail.players.map((player) => [player.id, player.name]),
   );
 
+  /**
+   * §6.6: reverse the last movement. The body is §8's `{ idempotencyKey }` and
+   * nothing else — the row tells the server which entry, and the server writes
+   * the opposite row. The screen re-reads so the balances and the ledger are the
+   * server's, including the reversal the Undo then refuses to reverse again.
+   */
+  async function undo(transactionId: string, idempotencyKey: string) {
+    if (undoing) return;
+    setUndoing(true);
+    setUndoFailure(null);
+    setUndoStatus(null);
+
+    const body: ReverseTransactionRequest = { idempotencyKey };
+
+    try {
+      await callApi<TransactionResult>(`/api/transactions/${transactionId}/reverse`, {
+        method: "POST",
+        body,
+      });
+      setUndoStatus("The last entry was reversed. Both rows stay in the ledger.");
+      // `undoing` clears when the re-read lands (the effect above).
+      setAttempt((count) => count + 1);
+    } catch (error) {
+      setUndoFailure(messageFor(error));
+      setUndoing(false);
+    }
+  }
+
+  /**
+   * §2 step 16 and §6.9: declare the chosen player bankrupt. The body is §8's
+   * `{ playerId, creditorPlayerId, idempotencyKey }` — no amount and no property
+   * list; the RPC moves the cash and every holding in one transaction. The
+   * screen re-reads so the card greys out and the ledger shows the batch.
+   */
+  async function bankrupt(
+    playerId: string,
+    creditorPlayerId: string | null,
+    idempotencyKey: string,
+  ) {
+    if (bankrupting) return;
+    setBankrupting(true);
+    setBankruptFailure(null);
+
+    const body: BankruptcyRequest = { playerId, creditorPlayerId, idempotencyKey };
+
+    try {
+      await callApi<BankruptcyResult>(
+        `/api/games/${detail.game.id}/bankruptcy`,
+        { method: "POST", body },
+      );
+      setBankruptTargetId(null);
+      // `bankrupting` clears when the re-read lands (the effect above).
+      setAttempt((count) => count + 1);
+    } catch (error) {
+      setBankruptFailure(messageFor(error));
+      setBankrupting(false);
+    }
+  }
+
+  const bankruptTarget =
+    bankruptTargetId === null
+      ? null
+      : (detail.players.find((player) => player.id === bankruptTargetId) ?? null);
+
   return (
     <section className="mx-auto flex w-full max-w-2xl flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -138,6 +230,20 @@ export default function TablePage() {
           colour: player.colour,
           balance: player.balance,
           bankrupt: player.status === "bankrupt",
+          // §2 step 16: **Bankrupt** opens from an active player's card. The
+          // card carries the footer action; an ended game keeps it, disabled,
+          // with its reason beside it — never hidden.
+          onBankrupt:
+            player.status === "active"
+              ? () => {
+                  setBankruptFailure(null);
+                  setBankruptTargetId(player.id);
+                }
+              : undefined,
+          bankruptDisabledReason:
+            player.status === "active" && detail.game.status !== "active"
+              ? "This game has ended."
+              : null,
         }))}
         currencySymbol={detail.game.currency_symbol}
       />
@@ -152,6 +258,19 @@ export default function TablePage() {
         </Button>
       </div>
 
+      <UndoButton
+        transactions={detail.transactions}
+        players={detail.players}
+        gameStatus={detail.game.status}
+        currencySymbol={detail.game.currency_symbol}
+        busy={undoing}
+        failure={undoFailure}
+        status={undoStatus}
+        onConfirm={(transactionId, idempotencyKey) => {
+          void undo(transactionId, idempotencyKey);
+        }}
+      />
+
       <PropertyLedger
         gameId={detail.game.id}
         spaces={spaces}
@@ -159,6 +278,28 @@ export default function TablePage() {
         playerNames={playerNames}
         currencySymbol={detail.game.currency_symbol}
       />
+
+      {bankruptTarget === null ? null : (
+        <BankruptDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setBankruptTargetId(null);
+              setBankruptFailure(null);
+            }
+          }}
+          player={bankruptTarget}
+          players={detail.players}
+          holdings={detail.holdings}
+          currencySymbol={detail.game.currency_symbol}
+          gameStatus={detail.game.status}
+          busy={bankrupting}
+          failure={bankruptFailure}
+          onConfirm={(creditorPlayerId, idempotencyKey) => {
+            void bankrupt(bankruptTarget.id, creditorPlayerId, idempotencyKey);
+          }}
+        />
+      )}
     </section>
   );
 }
