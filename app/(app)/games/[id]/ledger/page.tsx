@@ -12,6 +12,8 @@ import { formatMoney } from "@/lib/money";
 import type {
   BoardSpaceRow,
   GameDetail,
+  HoldingAction,
+  HoldingActionRequest,
   HoldingActionResult,
   HoldingWithSpace,
 } from "@/lib/types";
@@ -23,6 +25,32 @@ type Screen =
 
 function messageFor(error: unknown): string {
   return error instanceof ApiError ? error.message : "Something went wrong.";
+}
+
+/** What a successful §2 steps 13–14 write did, in the banker's words. */
+function actionSentence(
+  action: HoldingAction,
+  owner: string,
+  spaceName: string,
+  amount: number,
+  currencySymbol: string,
+): string {
+  const money = formatMoney(amount, currencySymbol);
+
+  switch (action) {
+    case "build_house":
+      return `${owner} built a house on ${spaceName} for ${money}.`;
+    case "build_hotel":
+      return `${owner} built a hotel on ${spaceName} for ${money}.`;
+    case "sell_house":
+      return `${owner} sold a house on ${spaceName} for ${money}.`;
+    case "sell_hotel":
+      return `${owner} sold the hotel on ${spaceName} for ${money}.`;
+    case "mortgage":
+      return `${owner} mortgaged ${spaceName} for ${money}.`;
+    case "redeem":
+      return `${owner} redeemed ${spaceName} for ${money}.`;
+  }
 }
 
 /**
@@ -47,8 +75,10 @@ export default function LedgerPage() {
 
   const [screen, setScreen] = useState<Screen>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
-  const [buying, setBuying] = useState(false);
-  // A buy's sentence belongs to the space it was about, so it carries that
+  // One write at a time. The value is what is in flight, so only that button
+  // says "Working…" and every other control is disabled.
+  const [busy, setBusy] = useState<"buy" | HoldingAction | null>(null);
+  // A write's sentence belongs to the space it was about, so it carries that
   // space's id: opening another space starts with a clean panel, and the last
   // answer never appears under the wrong space.
   const [outcome, setOutcome] = useState<{
@@ -70,7 +100,7 @@ export default function LedgerPage() {
         if (detail.game.status === "setup") {
           if (live) {
             setScreen({ state: "ready", detail, spaces: [] });
-            setBuying(false);
+            setBusy(null);
           }
           return;
         }
@@ -78,14 +108,14 @@ export default function LedgerPage() {
         const spaces = await callApi<BoardSpaceRow[]>(`/api/boards/${detail.game.board_set}`);
         if (live) {
           setScreen({ state: "ready", detail, spaces });
-          // A bought space's controls stay disabled until this read lands, so
-          // the banker cannot start a second buy against the pre-buy state.
-          setBuying(false);
+          // A written space's controls stay disabled until this read lands, so
+          // the banker cannot start a second write against the old state.
+          setBusy(null);
         }
       } catch (error) {
         if (live) {
           setScreen({ state: "failed", message: messageFor(error) });
-          setBuying(false);
+          setBusy(null);
         }
       }
     })();
@@ -145,8 +175,8 @@ export default function LedgerPage() {
       : detail.holdings.find((holding) => holding.space_id === openSpace.id);
 
   async function buy(space: BoardSpaceRow, holding: HoldingWithSpace, playerId: string) {
-    if (buying) return;
-    setBuying(true);
+    if (busy !== null) return;
+    setBusy("buy");
     setOutcome(null);
 
     try {
@@ -168,12 +198,69 @@ export default function LedgerPage() {
       });
 
       // The owner and the balance are the read's, not this screen's: re-read.
-      // `buying` stays true until that read lands (the effect turns it off), so
-      // there is no window in which the old, unowned holding is pressable again.
+      // `busy` stays set until that read lands (the effect clears it), so there
+      // is no window in which the old, unowned holding is pressable again.
       setAttempt((count) => count + 1);
     } catch (error) {
       setOutcome({ spaceId: space.id, failure: messageFor(error), status: null });
-      setBuying(false);
+      setBusy(null);
+    }
+  }
+
+  /**
+   * §2 steps 13–14: build, sell, mortgage or redeem, against §8's
+   * `POST /api/holdings/[id]`.
+   *
+   * **The version is the one this screen read**, passed straight from the
+   * holding — never a number kept elsewhere or omitted. A `409` is that version
+   * being stale (§9 rule 10): the screen says someone changed the space and
+   * re-reads, and keeps the controls disabled until the read lands, so the next
+   * press carries what the server has now rather than retrying the stale one.
+   * A `422` is a rule refusal and shows the server's own sentence.
+   */
+  async function act(space: BoardSpaceRow, holding: HoldingWithSpace, action: HoldingAction) {
+    if (busy !== null) return;
+    setBusy(action);
+    setOutcome(null);
+
+    const body: HoldingActionRequest = { action, version: holding.version };
+
+    try {
+      const result = await callApi<HoldingActionResult>(`/api/holdings/${holding.id}`, {
+        method: "POST",
+        body,
+      });
+
+      const owner = playerNames[holding.owner_player_id ?? ""] ?? "The owner";
+      setOutcome({
+        spaceId: space.id,
+        failure: null,
+        status: actionSentence(
+          action,
+          owner,
+          space.name,
+          result.transaction.amount,
+          detail.game.currency_symbol,
+        ),
+      });
+
+      // The houses, the mortgage state and the version are the read's.
+      setAttempt((count) => count + 1);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "conflict") {
+        setOutcome({
+          spaceId: space.id,
+          failure:
+            "Someone changed this space — the ledger has been re-read. Check it and try again.",
+          status: null,
+        });
+        // Re-read rather than retry blindly; `busy` clears when the read lands.
+        setAttempt((count) => count + 1);
+        return;
+      }
+
+      setOutcome({ spaceId: space.id, failure: messageFor(error), status: null });
+      setBusy(null);
     }
   }
 
@@ -199,15 +286,19 @@ export default function LedgerPage() {
           key={openSpace.id}
           space={openSpace}
           holding={openHolding}
+          holdings={detail.holdings}
           players={detail.players}
           gameStatus={detail.game.status}
           currencySymbol={detail.game.currency_symbol}
           closeHref={`/games/${detail.game.id}/ledger`}
-          buying={buying}
+          busy={busy}
           failure={outcome?.spaceId === openSpace.id ? outcome.failure : null}
           status={outcome?.spaceId === openSpace.id ? outcome.status : null}
           onBuy={(playerId) => {
             if (openHolding !== undefined) void buy(openSpace, openHolding, playerId);
+          }}
+          onAct={(action) => {
+            if (openHolding !== undefined) void act(openSpace, openHolding, action);
           }}
         />
       )}

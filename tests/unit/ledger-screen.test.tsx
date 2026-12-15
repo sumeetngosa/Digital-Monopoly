@@ -163,21 +163,68 @@ function player(id: string, name: string, balance: number, bankrupt = false): Pl
 
 const PLAYERS = [player("p1", "Alice", 150000), player("p2", "Bob", 120000)];
 
-/** One holding per ownable space, all unowned unless the test says otherwise. */
-function holdings(owners: Record<string, string | null> = {}): HoldingWithSpace[] {
-  return SPACES.filter((item) => item.price !== null).map((item) => ({
-    id: `holding-${item.id}`,
-    game_id: "game-1",
-    space_id: item.id,
-    owner_player_id: owners[item.id] ?? null,
-    houses: 0,
-    mortgaged: false,
-    version: 1,
-    space: item,
-  }));
+/** The mutable state the stub applies every write to: the screen re-reads it. */
+type HoldingState = {
+  owner: string | null;
+  houses: number;
+  mortgaged: boolean;
+  version: number;
+};
+
+type StubOptions = {
+  status?: GameStatus;
+  players?: PlayerCard[];
+  owners?: Record<string, string | null>;
+  houses?: Record<string, number>;
+  mortgaged?: string[];
+  /** A buy's server error. */
+  refuseWith?: { code: string; message: string };
+  /** An action's error, the server's own sentence. */
+  actionRefuseWith?: { code: string; message: string };
+  /** The first action POST answers 409, and the space changed under the screen. */
+  conflictOnce?: boolean;
+};
+
+function initialState(options: StubOptions): Map<string, HoldingState> {
+  const state = new Map<string, HoldingState>();
+
+  for (const item of SPACES) {
+    if (item.price === null) continue;
+    state.set(item.id, {
+      owner: options.owners?.[item.id] ?? null,
+      houses: options.houses?.[item.id] ?? 0,
+      mortgaged: options.mortgaged?.includes(item.id) ?? false,
+      version: 1,
+    });
+  }
+
+  return state;
 }
 
-function detail(status: GameStatus, owners: Record<string, string | null>, players: PlayerCard[]) {
+/** One holding per ownable space, read from the stub's state (§7). */
+function holdingsFrom(state: Map<string, HoldingState>): HoldingWithSpace[] {
+  return SPACES.filter((item) => item.price !== null).map((item) => {
+    const entry = state.get(item.id) ?? {
+      owner: null,
+      houses: 0,
+      mortgaged: false,
+      version: 1,
+    };
+
+    return {
+      id: `holding-${item.id}`,
+      game_id: "game-1",
+      space_id: item.id,
+      owner_player_id: entry.owner,
+      houses: entry.houses,
+      mortgaged: entry.mortgaged,
+      version: entry.version,
+      space: item,
+    };
+  });
+}
+
+function detail(status: GameStatus, state: Map<string, HoldingState>, players: PlayerCard[]) {
   return {
     game: {
       id: "game-1",
@@ -193,7 +240,7 @@ function detail(status: GameStatus, owners: Record<string, string | null>, playe
       ended_at: null,
     },
     players,
-    holdings: holdings(owners),
+    holdings: holdingsFrom(state),
     transactions: [],
   };
 }
@@ -218,41 +265,136 @@ const TRANSACTION = {
   created_at: "2026-12-13T09:40:00.000Z",
 };
 
+function transactionFor(action: string, amount: number, holdingId: string) {
+  return { ...TRANSACTION, id: `txn-${action}`, kind: action, amount, holding_id: holdingId };
+}
+
 /**
- * Stubs the two reads and the buy route. The owners map is the stub's own
- * state: a successful buy assigns the space, so the re-read the screen makes
- * after a buy answers with the new owner — which is the point of re-reading.
+ * Stubs the two reads and both write routes. The holding state is the stub's
+ * own: a successful write changes it and the re-read the screen makes answers
+ * from it, so the version the screen sends next is the version it just read.
  */
-function stubLedger(
-  options: {
-    status?: GameStatus;
-    players?: PlayerCard[];
-    owners?: Record<string, string | null>;
-    refuseWith?: { code: string; message: string };
-  } = {},
-) {
+function stubLedger(options: StubOptions = {}) {
   const calls: { url: string; body?: unknown }[] = [];
-  const owners: Record<string, string | null> = { ...(options.owners ?? {}) };
+  const state = initialState(options);
+  let actionPosts = 0;
 
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string, init?: RequestInit) => {
       if (init?.method === "POST") {
-        const body = JSON.parse(String(init.body)) as { action: string; playerId: string };
+        const body = JSON.parse(String(init.body)) as {
+          action: string;
+          playerId?: string;
+          version?: number;
+        };
         calls.push({ url, body });
 
+        const holdingId = url.split("/").pop() ?? "";
+        const spaceId = holdingId.replace(/^holding-/, "");
+        const space = SPACES.find((item) => item.id === spaceId);
+        const entry = state.get(spaceId);
+
+        if (space === undefined || entry === undefined) {
+          return jsonResponse(
+            { error: { code: "not_found", message: "That space is not here." } },
+            false,
+            404,
+          );
+        }
+
+        if (url.startsWith("/api/holdings/")) {
+          actionPosts += 1;
+
+          if (options.actionRefuseWith !== undefined) {
+            return jsonResponse({ error: options.actionRefuseWith }, false, 422);
+          }
+
+          if (options.conflictOnce === true && actionPosts === 1) {
+            // Someone changed the space while the banker was looking.
+            entry.version += 1;
+            entry.mortgaged = true;
+            return jsonResponse(
+              {
+                error: {
+                  code: "conflict",
+                  message: "That space changed while you were looking.",
+                },
+              },
+              false,
+              409,
+            );
+          }
+
+          let amount = 0;
+          switch (body.action) {
+            case "build_house":
+              entry.houses += 1;
+              amount = space.house_cost ?? 0;
+              break;
+            case "build_hotel":
+              entry.houses = 5;
+              amount = space.house_cost ?? 0;
+              break;
+            case "sell_house":
+              entry.houses -= 1;
+              amount = (space.house_cost ?? 0) / 2;
+              break;
+            case "sell_hotel":
+              // §8: a hotel sells back as four houses.
+              entry.houses = 4;
+              amount = (space.house_cost ?? 0) / 2;
+              break;
+            case "mortgage":
+              entry.mortgaged = true;
+              amount = space.mortgage_value ?? 0;
+              break;
+            case "redeem":
+              entry.mortgaged = false;
+              amount =
+                (space.mortgage_value ?? 0) + Math.ceil((space.mortgage_value ?? 0) / 10);
+              break;
+            default:
+              break;
+          }
+          entry.version += 1;
+
+          return jsonResponse({
+            data: {
+              holding: {
+                id: holdingId,
+                game_id: "game-1",
+                space_id: spaceId,
+                owner_player_id: entry.owner,
+                houses: entry.houses,
+                mortgaged: entry.mortgaged,
+                version: entry.version,
+              },
+              transaction: transactionFor(body.action, amount, holdingId),
+            },
+          });
+        }
+
+        // §2 step 11's buy.
         if (options.refuseWith !== undefined) {
           return jsonResponse({ error: options.refuseWith }, false, 409);
         }
 
-        const holdingId = url.split("/").pop();
-        const holding = holdings(owners).find((item) => item.id === holdingId);
-        if (holding !== undefined) owners[holding.space_id] = body.playerId;
+        entry.owner = body.playerId ?? entry.owner;
+        entry.version += 1;
 
         return jsonResponse({
           data: {
-            holding: { ...holding, owner_player_id: body.playerId, version: 2 },
-            transaction: TRANSACTION,
+            holding: {
+              id: holdingId,
+              game_id: "game-1",
+              space_id: spaceId,
+              owner_player_id: entry.owner,
+              houses: entry.houses,
+              mortgaged: entry.mortgaged,
+              version: entry.version,
+            },
+            transaction: transactionFor("buy_property", space.price ?? 0, holdingId),
           },
         });
       }
@@ -260,7 +402,7 @@ function stubLedger(
       if (url.startsWith("/api/boards/")) return jsonResponse({ data: SPACES });
 
       return jsonResponse({
-        data: detail(options.status ?? "active", owners, options.players ?? PLAYERS),
+        data: detail(options.status ?? "active", state, options.players ?? PLAYERS),
       });
     }),
   );
@@ -369,7 +511,8 @@ describe("the ledger screen", () => {
     stubLedger({ status: "ended" });
     render(<LedgerPage />);
 
-    expect(await screen.findByText("This game has ended.")).toBeDefined();
+    // Buy and each of the five changes says the same thing.
+    expect((await screen.findAllByText("This game has ended.")).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Buy for X60.00" })).toHaveProperty(
       "disabled",
       true,
@@ -404,5 +547,343 @@ describe("the ledger screen", () => {
     );
     // The detail is still open, so the banker can see what they were buying.
     expect(screen.getByRole("heading", { name: "Mediterranean Avenue" })).toBeDefined();
+  });
+});
+
+describe("changes on an owned space (§2 steps 13–14)", () => {
+  // The three light-blue streets: a complete group, so §6.7's build test can
+  // pass, and every amount the panel prints is the board's.
+  const LIGHT_BLUE = { "us:06": "p1", "us:08": "p1", "us:09": "p1" };
+
+  it("builds a house and sends the action with the version it read", async () => {
+    search.value = "space=us:06";
+    const calls = stubLedger({ owners: LIGHT_BLUE });
+    render(<LedgerPage />);
+
+    expect((await screen.findAllByText("Costs X50.00.")).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Build house" }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].url).toBe("/api/holdings/holding-us:06");
+    expect(calls[0].body).toEqual({ action: "build_house", version: 1 });
+
+    // The sentence, the houses and the version are the server's.
+    expect(
+      await screen.findByText("Alice built a house on Oriental Avenue for X50.00."),
+    ).toBeDefined();
+  });
+
+  it("builds a hotel only from four houses, and charges one house cost", async () => {
+    search.value = "space=us:06";
+    const fours = { "us:06": 4, "us:08": 4, "us:09": 4 };
+    const calls = stubLedger({ owners: LIGHT_BLUE, houses: fours });
+    render(<LedgerPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Build hotel" }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].url).toBe("/api/holdings/holding-us:06");
+    expect(calls[0].body).toEqual({ action: "build_hotel", version: 1 });
+    expect(
+      await screen.findByText("Alice built a hotel on Oriental Avenue for X50.00."),
+    ).toBeDefined();
+  });
+
+  it("sells a house back for half the house cost", async () => {
+    search.value = "space=us:06";
+    const calls = stubLedger({ owners: LIGHT_BLUE, houses: { "us:06": 2 } });
+    render(<LedgerPage />);
+
+    expect(await screen.findByText("Returns X25.00.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Sell house" }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toEqual({ action: "sell_house", version: 1 });
+    expect(
+      await screen.findByText("Alice sold a house on Oriental Avenue for X25.00."),
+    ).toBeDefined();
+  });
+
+  it("mortgages a space for the mortgage value, and sends its version", async () => {
+    search.value = "space=us:05";
+    const calls = stubLedger({ owners: { "us:05": "p1" } });
+    render(<LedgerPage />);
+
+    // Reading Railroad is $200.00; the printed mortgage value is half.
+    expect(await screen.findByText("Pays X100.00.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Mortgage" }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].url).toBe("/api/holdings/holding-us:05");
+    expect(calls[0].body).toEqual({ action: "mortgage", version: 1 });
+    expect(await screen.findByText("Alice mortgaged Reading Railroad for X100.00.")).toBeDefined();
+  });
+
+  it("redeems a mortgage for its value plus a tenth, and sends its version", async () => {
+    search.value = "space=us:05";
+    const calls = stubLedger({ owners: { "us:05": "p1" }, mortgaged: ["us:05"] });
+    render(<LedgerPage />);
+
+    expect(await screen.findByText("Costs X110.00.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Redeem" }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toEqual({ action: "redeem", version: 1 });
+    expect(await screen.findByText("Alice redeemed Reading Railroad for X110.00.")).toBeDefined();
+  });
+
+  it("sends the version the screen re-read, not the one it started with", async () => {
+    search.value = "space=us:05";
+    const calls = stubLedger({ owners: { "us:05": "p1" } });
+    render(<LedgerPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mortgage" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toEqual({ action: "mortgage", version: 1 });
+
+    // The write bumped the holding to version 2; the screen re-read it, and the
+    // next action carries that number — not a fresh 1 and not an omitted field.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Redeem" })).toHaveProperty("disabled", false),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Redeem" }));
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body).toEqual({ action: "redeem", version: 2 });
+  });
+
+  it("re-reads on a stale version (409) and does not retry the same number", async () => {
+    search.value = "space=us:05";
+    const calls = stubLedger({ owners: { "us:05": "p1" }, conflictOnce: true });
+    render(<LedgerPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mortgage" }));
+
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Someone changed this space — the ledger has been re-read. Check it and try again.",
+    );
+    // One press, one request: the refusal is not retried behind the banker.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toEqual({ action: "mortgage", version: 1 });
+
+    // The re-read shows the space mortgaged at version 2, so Redeem is available
+    // and carries the number the server now has.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Redeem" })).toHaveProperty("disabled", false),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Redeem" }));
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body).toEqual({ action: "redeem", version: 2 });
+  });
+
+  it("shows a rule refusal (422) in the server's own words", async () => {
+    search.value = "space=us:06";
+    const calls = stubLedger({
+      owners: LIGHT_BLUE,
+      actionRefuseWith: {
+        code: "rule_refused",
+        message: "You cannot build while a street in the group is mortgaged.",
+      },
+    });
+    render(<LedgerPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Build house" }));
+
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "You cannot build while a street in the group is mortgaged.",
+    );
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("the disabled reasons (§2 steps 13–14, §6.7)", () => {
+  const LIGHT_BLUE = { "us:06": "p1", "us:08": "p1", "us:09": "p1" };
+
+  async function open(spaceId: string, options: StubOptions = {}) {
+    search.value = `space=${spaceId}`;
+    const calls = stubLedger(options);
+    render(<LedgerPage />);
+    // Every priced space renders the five actions; waiting for one proves the
+    // detail is on screen.
+    await screen.findByRole("button", { name: "Build house" });
+    return calls;
+  }
+
+  it("says nothing is owned when nobody has the space", async () => {
+    await open("us:06");
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    // All five, including mortgage and redeem: the space has no owner.
+    expect(screen.getAllByText("This space is not owned.")).toHaveLength(5);
+  });
+
+  it("refuses a build when the colour group is not complete", async () => {
+    await open("us:06", { owners: { "us:06": "p1" } });
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getAllByText("You need every street in the colour group before building."),
+    ).toHaveLength(2);
+  });
+
+  it("refuses a build while a street in the group is mortgaged", async () => {
+    await open("us:06", { owners: LIGHT_BLUE, mortgaged: ["us:08"] });
+
+    expect(screen.getByRole("button", { name: "Build hotel" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getAllByText("You cannot build while a street in the group is mortgaged."),
+    ).toHaveLength(2);
+  });
+
+  it("refuses a fifth house, and allows the hotel instead", async () => {
+    await open("us:06", {
+      owners: LIGHT_BLUE,
+      houses: { "us:06": 4, "us:08": 4, "us:09": 4 },
+    });
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getByText("That street already has four houses — build a hotel instead."),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Build hotel" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+
+  it("refuses a build on a street that already has a hotel", async () => {
+    await open("us:06", {
+      owners: LIGHT_BLUE,
+      houses: { "us:06": 5, "us:08": 5, "us:09": 5 },
+    });
+
+    expect(
+      screen.getAllByText("That street already has a hotel.").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("refuses an uneven build", async () => {
+    await open("us:06", { owners: LIGHT_BLUE, houses: { "us:06": 1 } });
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getByText("Build evenly: every street in the group needs a house first."),
+    ).toBeDefined();
+  });
+
+  it("refuses a hotel before four houses", async () => {
+    await open("us:06", { owners: LIGHT_BLUE, houses: { "us:06": 2 } });
+
+    expect(screen.getByRole("button", { name: "Build hotel" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getByText("A hotel replaces four houses, so that street needs four first."),
+    ).toBeDefined();
+  });
+
+  it("refuses houses on a railroad", async () => {
+    await open("us:05", { owners: { "us:05": "p1" } });
+
+    expect(screen.getByRole("button", { name: "Build house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    // Build house, build hotel and sell house all say the same thing.
+    expect(
+      screen.getAllByText("Only a street can have houses on it.").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("refuses a sale when there is no house", async () => {
+    await open("us:06", { owners: LIGHT_BLUE });
+
+    expect(screen.getByRole("button", { name: "Sell house" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("There is no house to sell.")).toBeDefined();
+  });
+
+  it("sells a hotel back as four houses, for half the house cost", async () => {
+    const calls = await open("us:06", {
+      owners: LIGHT_BLUE,
+      houses: { "us:06": 5 },
+    });
+
+    // The control follows the space: a hotel is not sold one house at a time.
+    expect(screen.queryByRole("button", { name: "Sell house" })).toBeNull();
+    expect(screen.getByText("Returns X25.00.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Sell hotel" }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].url).toBe("/api/holdings/holding-us:06");
+    expect(calls[0].body).toEqual({ action: "sell_hotel", version: 1 });
+    expect(
+      await screen.findByText("Alice sold the hotel on Oriental Avenue for X25.00."),
+    ).toBeDefined();
+
+    // The re-read answers with four houses, so the row is Sell house again.
+    expect(await screen.findByRole("button", { name: "Sell house" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(screen.queryByRole("button", { name: "Sell hotel" })).toBeNull();
+  });
+
+  it("refuses a mortgage while houses stand on the space", async () => {
+    await open("us:06", { owners: LIGHT_BLUE, houses: { "us:06": 2 } });
+
+    expect(screen.getByRole("button", { name: "Mortgage" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("Sell the houses before mortgaging.")).toBeDefined();
+  });
+
+  it("refuses to mortgage a space twice", async () => {
+    await open("us:05", { owners: { "us:05": "p1" }, mortgaged: ["us:05"] });
+
+    expect(screen.getByRole("button", { name: "Mortgage" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("This space is already mortgaged.")).toBeDefined();
+  });
+
+  it("refuses a redemption when the space is not mortgaged", async () => {
+    await open("us:05", { owners: { "us:05": "p1" } });
+
+    expect(screen.getByRole("button", { name: "Redeem" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByText("This space is not mortgaged.")).toBeDefined();
+  });
+
+  it("refuses every change once the game has ended", async () => {
+    await open("us:06", { status: "ended", owners: LIGHT_BLUE });
+
+    // The five changes, plus the buy section's own reason.
+    expect(screen.getAllByText("This game has ended.")).toHaveLength(6);
   });
 });
