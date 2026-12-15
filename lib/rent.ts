@@ -12,11 +12,19 @@
  */
 
 import { groupStanding, holdingFor, isOwnable } from "@/lib/board";
+import { GAME_MESSAGES, isRecord, isUuid } from "@/lib/games";
+import {
+  IDEMPOTENCY_KEY_MAX_LENGTH,
+  LEDGER_MESSAGES,
+  readTransactionResult,
+} from "@/lib/ledger";
 import type {
   ApiErrorCode,
   BoardSpaceRow,
   HoldingWithSpace,
   MinorUnits,
+  RentRequest,
+  RentResult,
   RentWorking,
 } from "@/lib/types";
 
@@ -40,6 +48,11 @@ export const RENT_MESSAGES = {
   notOwned: "Nobody owns that space, so there is no rent to collect.",
   diceRequired: `A utility's rent is the dice total times four, so enter a total of ${DICE_TOTAL_MIN} to ${DICE_TOTAL_MAX}.`,
   streetMissing: "The board is missing that street's rent. Try again in a moment.",
+  mortgaged: "That space is mortgaged, so no rent is due.",
+  idsRequired: "Say which space and which player is paying the rent.",
+  notFound: "That space is not here.",
+  gameNotActive: "This game is not being played, so nothing can change.",
+  refused: "That rent cannot be charged right now.",
 } as const;
 
 /** `POST /api/games/[id]/rent`'s two inputs beyond the ids (§8). */
@@ -213,4 +226,141 @@ export function computeRent(input: RentInput): RentComputation {
       diceTotal,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// The route's edge: §8's body, and the function's answer read rather than cast.
+// ---------------------------------------------------------------------------
+
+export type RentBodyCheck =
+  | { allowed: true; body: RentRequest }
+  | { allowed: false; code: ApiErrorCode; message: string };
+
+/**
+ * §8's body for charging rent: `{ holdingId, payerPlayerId, diceTotal?, idempotencyKey }`.
+ *
+ * There is deliberately no amount field. The rent is the board's and the
+ * function works it out (§9 rule 4); a number sent here has nowhere to go.
+ *
+ * `diceTotal` is optional here because only a utility needs it, and this check
+ * does not know the space's kind without reading the database. When it is
+ * present it must be a total two dice can make; the function refuses a utility
+ * that arrived without one, which is what makes a street's absent total right
+ * and a utility's absent total a refusal.
+ */
+export function checkRentBody(value: unknown): RentBodyCheck {
+  if (!isRecord(value)) {
+    return { allowed: false, code: "validation", message: GAME_MESSAGES.badRequest };
+  }
+
+  const { holdingId, payerPlayerId, diceTotal, idempotencyKey } = value;
+
+  if (!isUuid(holdingId) || !isUuid(payerPlayerId)) {
+    return { allowed: false, code: "validation", message: RENT_MESSAGES.idsRequired };
+  }
+
+  if (
+    typeof idempotencyKey !== "string" ||
+    idempotencyKey.trim().length === 0 ||
+    idempotencyKey.length > IDEMPOTENCY_KEY_MAX_LENGTH
+  ) {
+    return { allowed: false, code: "validation", message: LEDGER_MESSAGES.keyRequired };
+  }
+
+  const body: RentRequest = { holdingId, payerPlayerId, idempotencyKey };
+
+  if (diceTotal !== undefined && diceTotal !== null) {
+    if (!isValidDiceTotal(diceTotal)) {
+      return { allowed: false, code: "validation", message: RENT_MESSAGES.diceRequired };
+    }
+
+    body.diceTotal = diceTotal;
+  }
+
+  return { allowed: true, body };
+}
+
+/** §6.8's `RentWorking`, checked field by field rather than asserted. */
+function isRentWorking(value: unknown): value is RentWorking {
+  if (!isRecord(value)) return false;
+
+  if (value.basis !== "street" && value.basis !== "railroad" && value.basis !== "utility") {
+    return false;
+  }
+
+  if (
+    typeof value.ownedInGroup !== "number" ||
+    !Number.isInteger(value.ownedInGroup) ||
+    value.ownedInGroup < 0
+  ) {
+    return false;
+  }
+
+  if (typeof value.doubled !== "boolean") return false;
+
+  if (
+    value.diceTotal !== null &&
+    (typeof value.diceTotal !== "number" || !Number.isInteger(value.diceTotal))
+  ) {
+    return false;
+  }
+
+  // Only a utility carries a dice total, and only a street can be doubled (§6.8).
+  if (value.basis === "utility" && value.diceTotal === null) return false;
+  if (value.basis !== "utility" && value.diceTotal !== null) return false;
+  if (value.basis !== "street" && value.doubled) return false;
+
+  return true;
+}
+
+/**
+ * §8's `RentResult`, read out of `charge_rent`'s answer.
+ *
+ * `charge_rent` returns `jsonb`, and a jsonb function can answer with anything at
+ * all, so this is the boundary where that stops being somebody else's problem.
+ * The ledger row is read by `lib/ledger.ts`'s own validator rather than a second
+ * copy of it; besides the shapes, the answer has to describe **one** rent: a
+ * `rent` row, for a holding, in the game the route resolved, with both a payer
+ * and an owner, for exactly the amount in `rent`, and a working that explains
+ * that amount by §6.8's rules.
+ */
+export function readRentResult(value: unknown, gameId?: string): RentResult | null {
+  if (!isRecord(value)) return null;
+
+  const { rent, working, transaction } = value;
+
+  if (typeof rent !== "number" || !Number.isInteger(rent) || rent <= 0) return null;
+  if (!isRentWorking(working)) return null;
+
+  const rows = readTransactionResult({ transactions: [transaction] });
+
+  if (!rows || rows.length !== 1) return null;
+
+  const row = rows[0];
+
+  if (row.kind !== "rent") return null;
+  if (row.amount !== rent) return null;
+  if (gameId !== undefined && row.game_id !== gameId) return null;
+  if (row.holding_id === null) return null;
+  if (row.from_player_id === null || row.to_player_id === null) return null;
+  if (row.from_player_id === row.to_player_id) return null;
+
+  // The working has to reach the amount it is explaining: a railroad pays by the
+  // count and a utility by the dice, and neither may disagree with the row.
+  if (working.basis === "railroad") {
+    const printed = RAILROAD_RENTS[Math.min(working.ownedInGroup, 4)];
+
+    if (rent !== printed) return null;
+  }
+
+  if (working.basis === "utility") {
+    if (working.diceTotal === null) return null;
+
+    const multiplier =
+      working.ownedInGroup >= 2 ? UTILITY_MULTIPLIER_BOTH : UTILITY_MULTIPLIER_SINGLE;
+
+    if (rent !== working.diceTotal * multiplier * 100) return null;
+  }
+
+  return { rent, working, transaction: row };
 }
